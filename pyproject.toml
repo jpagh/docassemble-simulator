@@ -22,7 +22,7 @@
     dependencies    = [
         "esprima2>=6.0.0",
         "pyyaml>=6.0.3",
-        "tomli>=2.3.0; python_version < '3.11'",
+        "tomli>=2.3.0",
     ]
 
     [project.urls]
@@ -36,11 +36,11 @@
 
 [dependency-groups]
     dev   = [
-        "docxtpl>=0.20.2",
-        "pytest>=9.1.1",
-        "pytest-xdist>=3.8.0,<4",
         # Pyrefly evaluates the Python 3.10 compatibility branch even from the
         # modern development interpreter.
+        "docxtpl>=0.20.2",
+        "pytest>=9.2.0",
+        "pytest-xdist>=3.8.0",
         "tomli>=2.3.0",
     ]
     # NOTE: `docassemble` itself is intentionally NOT a default dependency.
@@ -58,10 +58,19 @@
         "docassemble-base>=1.9,<1.10",
         "docassemble-webapp>=1.9,<1.10",
     ]
+    # docassemble 1.10.6 and newer require CPython 3.12, so the 1.10 branch is
+    # marked instead of stated unconditionally: an unconditional floor would
+    # make the universal lock (requires-python >= 3.10) settle on 1.10.5
+    # forever. The modern lane therefore pins 1.10.18 on 3.12+ and falls back
+    # to the last 1.9.x release below that. The simulator still supports
+    # running on 3.10/3.11 (see test:py310), but only against 1.9.x targets:
+    # a 1.10.x target on an older interpreter should upgrade to 3.12.
     da110 = [
         "docassemble-assemblyline>=4.8,<5; python_version >= '3.12'",
-        "docassemble-base>=1.10,<1.11",
-        "docassemble-webapp>=1.10,<1.11",
+        "docassemble-base>=1.9.13,<1.10; python_version < '3.12'",
+        "docassemble-base>=1.10.18,<1.11; python_version >= '3.12'",
+        "docassemble-webapp>=1.9.13,<1.10; python_version < '3.12'",
+        "docassemble-webapp>=1.10.18,<1.11; python_version >= '3.12'",
     ]
 
 [build-system]

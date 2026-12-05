@@ -15,22 +15,27 @@ groups in `pyproject.toml` and exercised by the runtime gate
 
 | Runtime family | docassemble-base | docassemble-webapp | docassemble.AssemblyLine | docassemble.ALToolbox |
 | --- | --- | --- | --- | --- |
-| legacy 1.9.x | 1.9.13 | 1.9.13 | 4.8.0 | 0.19.0 |
-| modern 1.10.x | 1.10.13 | 1.10.13 | 4.8.0 | 0.19.0 |
+| legacy 1.9.x | 1.9.13 | 1.9.13 | 4.10.0 | 0.19.2 |
+| modern 1.10.x | 1.10.18 | 1.10.18 | 4.10.0 | 0.19.2 |
 
 Both lanes run on CPython 3.12+; the AssemblyLine release requires it. The
 `da19` / `da110` groups attach the AssemblyLine packages only on Python 3.12+
 for that reason. The simulator package itself supports CPython 3.10 and newer:
 a legacy 1.9.x target that does not use AssemblyLine can run there, and
 `mise run test:py310` (also part of the release gate) exercises the fast suite
-on 3.10. Anything outside a tested row is unclaimed: the simulator reports the
-installed pair instead of guessing.
+on 3.10. docassemble 1.10.6 and newer require CPython 3.12, so the `da110`
+group states its 1.10 requirement with a `python_version >= '3.12'` marker and
+falls back to 1.9.13 below that: on 3.10/3.11 the modern lane provisions the
+legacy family, and a 1.10.x target on such an interpreter should upgrade the
+interpreter to 3.12 rather than pin an older 1.10. Anything outside a tested
+row is unclaimed: the simulator reports the installed pair instead of guessing.
 
-The matrix deliberately keeps a family split. `docassemble.AssemblyLine 4.8.0`
-reaches `docassemble.ALToolbox 0.19.0`, whose `markitdown[pdf]` chain needs a
+The matrix deliberately keeps a family split. `docassemble.AssemblyLine 4.10.0`
+reaches `docassemble.ALToolbox 0.19.2`, whose `markitdown[pdf]` chain needs a
 `pdfminer-six` release newer than the exact pin in `docassemble-base 1.9.13`;
 the lock keeps the legacy lane installable by selecting a compatible
-`markitdown` and constraining `onnxruntime`. Reproduce the lanes with:
+`markitdown` (`0.1.3` with `pdfminer-six` 20251228, where the modern lane gets
+`0.1.4` with 20260107) and constraining `onnxruntime`. Reproduce the lanes with:
 
 ```sh
 mise run test:runtime # provision both lanes and run the compatibility gate
@@ -39,10 +44,12 @@ mise run test:all-da  # aggregate lane: whole suite with both families wired
 
 ## Native build prerequisites
 
-`docassemble-base` pins `numpy==2.2.6` and `scipy==1.15.3` in both families,
-and neither pin publishes a cp314 wheel. With the CPython 3.14 interpreter the
-lanes currently provision, both are built from source, and scipy's meson
-configure needs a BLAS/LAPACK it can find through pkg-config or CMake.
+`docassemble-base 1.9.13` pins `numpy==2.2.6` and `scipy==1.15.3`, and neither
+pin publishes a cp314 wheel. With the CPython 3.14 interpreter the legacy lane
+currently provisions, both are built from source, and scipy's meson configure
+needs a BLAS/LAPACK it can find through pkg-config or CMake. (The modern lane
+at 1.10.18 pins `numpy==2.5.5` and `scipy==1.18.1`, which ship cp314 wheels, so
+it builds neither.)
 Homebrew's `openblas` is keg-only, so its `openblas.pc` is not on the default
 pkg-config search path. Export the path (or configure it in the machine's
 global mise config) before provisioning:
@@ -326,7 +333,7 @@ edit `site-packages`, fork the parser, or strip `alMonthLabel` / `alDayLabel` /
 `alYearLabel` metadata. Instead:
 
 1. Install a tested pair into the target interpreter, for example
-   `docassemble-assemblyline==4.8.*` with `docassemble-ALToolbox>=0.19,<0.20`,
+   `docassemble-assemblyline==4.10.*` with `docassemble-ALToolbox>=0.19,<0.20`,
    using the same interpreter that runs the simulator.
 2. Re-run `sim check --json`. A compatible environment compiles the probe,
    compiles the target's AssemblyLine include, and `sim start` reaches the first

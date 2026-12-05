@@ -59,11 +59,11 @@ fields:
 #: A dependency lower bound is not evidence that arbitrary later releases work.
 SUPPORTED_MATRIX = (
     (
-        "docassemble 1.9.x with docassemble.AssemblyLine 4.8.x "
+        "docassemble 1.9.x with docassemble.AssemblyLine 4.10.x "
         "(docassemble.ALToolbox 0.19.x)"
     ),
     (
-        "docassemble 1.10.x with docassemble.AssemblyLine 4.8.x "
+        "docassemble 1.10.x with docassemble.AssemblyLine 4.10.x "
         "(docassemble.ALToolbox 0.19.x)"
     ),
 )
@@ -71,7 +71,7 @@ SUPPORTED_MATRIX = (
 RECOVERY_DIRECTION = (
     "Provision the target package interpreter with a tested compatible pair "
     "from docs/runtime-compatibility.md (for example "
-    "docassemble-assemblyline==4.8.* with docassemble-ALToolbox>=0.19,<0.20), "
+    "docassemble-assemblyline==4.10.* with docassemble-ALToolbox>=0.19,<0.20), "
     "or run the simulator in an interpreter that already has one. Compatibility "
     "checks never install, upgrade, downgrade, or edit installed packages."
 )
