@@ -7,10 +7,10 @@ failure means.
 
 ## Tested matrix
 
-> **Support window.** 26.11.3 is the final release that provisions the legacy
+> **Support window.** 26.12.0 is the final release that provisions the legacy
 > docassemble 1.9.x lane and supports CPython 3.10/3.11. The next release drops
 > the legacy family and requires CPython 3.12+ with docassemble 1.10.18+; on
-> 3.10/3.11 `pip` keeps selecting 26.11.3 because it is the last wheel whose
+> 3.10/3.11 `pip` keeps selecting 26.12.0 because it is the last wheel whose
 > `Requires-Python` admits those interpreters.
 
 A dependency lower bound is not evidence that every later release works
