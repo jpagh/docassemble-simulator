@@ -77,7 +77,16 @@ server interface) and modern 1.10.x (hook interface). Supported
 AssemblyLine-backed Interviews are exercised as a tested matrix of
 `docassemble-base`/`docassemble-webapp`/`docassemble.AssemblyLine`/
 `docassemble.ALToolbox` versions; see
-[docs/runtime-compatibility.md](https://github.com/jpagh/docassemble-simulator/blob/main/docs/runtime-compatibility.md). The simulator
+[docs/runtime-compatibility.md](https://github.com/jpagh/docassemble-simulator/blob/main/docs/runtime-compatibility.md).
+
+**Support window.** 26.11.3 is the final release supporting docassemble 1.9.x
+and CPython 3.10/3.11. The next release drops that family and requires CPython
+3.12+ with docassemble 1.10.18+, which carries security fixes earlier 1.10.x
+releases do not. The 26.11.3 wheel keeps declaring `Requires-Python >= 3.10`, so
+`pip` on 3.10/3.11 keeps selecting it after the drop; upgrade the target
+interpreter to 3.12 to pick up later releases.
+
+The simulator
 reproduces the docassemble webapp's startup module preload so installed custom
 datatypes (for example ALToolbox `BirthDate`) register before parsing, then
 compiles a minimal AssemblyLine birthdate-metadata probe before the target
