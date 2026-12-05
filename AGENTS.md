@@ -28,8 +28,9 @@ The GitHub release created by `mise run release` triggers
 publishes them to PyPI using trusted publishing. The PyPI pending trusted
 publisher must name owner `jpagh`, repository `docassemble-simulator`, workflow
 `python-publish.yml`, and environment `pypi`. The release gate
-(`mise run test:runtime`) includes `mise run test:py310`, the CPython 3.10 fast
-lane for legacy docassemble 1.9.x targets.
+(`mise run test:runtime`) provisions `.venv-da110` only; the legacy 1.9.x lane
+and its CPython 3.10 fast lane were dropped after 26.12.0 (see
+`docs/adr/0020-drop-docassemble-1-9-and-python-before-3-12.md`).
 
-`mise run test:py310` provisions `.venv-310`, so `.venv-*/` is ignored rather
-than only the named runtime lane environments.
+Lane environments are ignored through `.venv-*/` rather than by name, so a
+renamed or additional provisioned lane stays out of Git.

@@ -1,18 +1,18 @@
-"""False-green prevention for the two-family real-runtime gate (issue #11).
+"""False-green prevention for the real-runtime gate (issue #11).
 
-``mise run test:runtime`` provisions the ``da110`` and ``da19`` Runtime
-compatibility lanes and points the real-runtime fixtures at their interpreters.
-Provisioning and environment variables alone cannot promise that a family ran:
-a lane whose applicable tests all skip still produces a green pytest session.
+``mise run test:runtime`` provisions the ``da110`` runtime compatibility lane
+and points the real-runtime fixtures at its interpreter. Provisioning and
+environment variables alone cannot promise that the runtime ran: a lane whose
+applicable tests all skip still produces a green pytest session.
 
-This pytest plugin turns "both families were exercised" into a checked property
-of the session. It activates only when ``DASIMULATOR_RUNTIME_GATE`` is set (by
+This pytest plugin turns "the runtime was exercised" into a checked property of
+the session. It activates only when ``DASIMULATOR_RUNTIME_GATE`` is set (by
 ``scripts/test-runtime``), remembers which family each collected test exercises
-(from the ``family_python`` fixture parameter or the ``real_python`` /
-``real_python_19`` fixtures), and at the end of the session fails a green run
-when a required family contributed no passing test or when a lane interpreter
-variable is missing. Individually skipped capability tests stay legitimate
-skips; only a family with no passing coverage at all fails the gate.
+(from the ``family_python`` fixture parameter or the ``real_python`` fixture),
+and at the end of the session fails a green run when the required family
+contributed no passing test or when the lane interpreter variable is missing.
+Individually skipped capability tests stay legitimate skips; only a family with
+no passing coverage at all fails the gate.
 
 A collection-only run is not the gate: it does not enforce coverage.
 """
@@ -28,17 +28,14 @@ from dataclasses import dataclass, field
 import pytest
 
 MODERN = "modern"
-LEGACY = "legacy"
-REQUIRED_FAMILIES = (MODERN, LEGACY)
+REQUIRED_FAMILIES = (MODERN,)
 
 GATE_ENV = "DASIMULATOR_RUNTIME_GATE"
 INTERPRETER_ENV = {
     MODERN: "DASIMULATOR_REAL_PYTHON",
-    LEGACY: "DASIMULATOR_REAL_PYTHON_19",
 }
 FAMILY_FIXTURE = "family_python"
-MODERN_FIXTURES = frozenset({"real_python"})
-LEGACY_FIXTURES = frozenset({"real_python_19"})
+MODERN_FIXTURES = frozenset({"real_python", "family_python"})
 
 
 def gate_requested(environ: Mapping[str, str]) -> bool:
@@ -64,8 +61,6 @@ def families_for_item(item) -> frozenset[str]:
     families = set()
     if requested & MODERN_FIXTURES:
         families.add(MODERN)
-    if requested & LEGACY_FIXTURES:
-        families.add(LEGACY)
     return frozenset(families)
 
 

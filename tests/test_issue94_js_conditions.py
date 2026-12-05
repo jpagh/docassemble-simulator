@@ -4,7 +4,6 @@ import pytest
 from test_real_runtime import (  # noqa: F401
     family_python,
     real_python,
-    real_python_19,
 )
 from test_submission_acceptance import _execute, _submission_interview
 

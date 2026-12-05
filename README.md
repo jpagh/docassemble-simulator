@@ -11,8 +11,8 @@ agents.
 
 Install the simulator from PyPI into the target package's interpreter; it must
 run in the same environment as the interview package, so a global installation
-(`uv tool install`, `pipx`) is not a substitute. Python 3.10 or newer is
-required.
+(`uv tool install`, `pipx`) is not a substitute. Python 3.12 or newer is
+required, matching docassemble 1.10.18.
 
 For a uv-managed interview package:
 
@@ -72,19 +72,18 @@ upgrading installed packages. Use `--offline` or `[simulator].offline = true`
 to disable acquisition. An installed package that fails because of a native
 library is reported as an import failure, not silently reinstalled.
 
-The simulator tests two runtime families: legacy docassemble 1.9.x (thread-local
-server interface) and modern 1.10.x (hook interface). Supported
-AssemblyLine-backed Interviews are exercised as a tested matrix of
+The simulator targets docassemble 1.10.x with the hook interface. A supported
+target is exercised as a tested matrix of
 `docassemble-base`/`docassemble-webapp`/`docassemble.AssemblyLine`/
 `docassemble.ALToolbox` versions; see
 [docs/runtime-compatibility.md](https://github.com/jpagh/docassemble-simulator/blob/main/docs/runtime-compatibility.md).
 
-**Support window.** 26.12.0 is the final release supporting docassemble 1.9.x
-and CPython 3.10/3.11. The next release drops that family and requires CPython
+**Support window.** 26.12.0 was the final release supporting docassemble 1.9.x
+and CPython 3.10/3.11. From this release on, the simulator requires CPython
 3.12+ with docassemble 1.10.18+, which carries security fixes earlier 1.10.x
 releases do not. The 26.12.0 wheel keeps declaring `Requires-Python >= 3.10`, so
-`pip` on 3.10/3.11 keeps selecting it after the drop; upgrade the target
-interpreter to 3.12 to pick up later releases.
+`pip` on 3.10/3.11 keeps selecting it; upgrade the target interpreter to 3.12
+to pick up later releases.
 
 The simulator
 reproduces the docassemble webapp's startup module preload so installed custom
@@ -1083,28 +1082,27 @@ continues to use that fast lane. Neither command is a complete release gate.
 Run slow validation explicitly:
 
 ```sh
-mise run test:runtime # Two-family runtime compatibility gate (provisions both lanes)
-mise run test:corpus  # External corpus canary gate (provisions the modern lane, validates fixtures)
-mise run test:all-da  # Aggregate lane: whole suite with both runtime families wired
+mise run test:runtime # Runtime compatibility gate (provisions the docassemble 1.10.18 lane)
+mise run test:corpus  # External corpus canary gate (provisions the same lane, validates fixtures)
+mise run test:all-da  # Aggregate lane: whole suite with the runtime wired
 ```
 
 `mise run test:runtime` is the runtime compatibility gate. It provisions the
-isolated `.venv-da110` (docassemble 1.10.x) and `.venv-da19` (1.9.x)
-environments, points `DASIMULATOR_REAL_PYTHON` / `DASIMULATOR_REAL_PYTHON_19`
-at their interpreters, and runs the real-runtime contract tests, including the
-screen-trace acceptance scenario, with the external corpus excluded. By
-default it uses `min(4, CPU count)` pytest-xdist workers, falling back to two
-when no CPU probe answers; set `DASIMULATOR_RUNTIME_WORKERS=1` for a serial
-comparison/debug run, or set it to any count in the accepted range. The count
-is bounded to 1–8 rather than using every detected CPU, and every worker
-inherits both explicit family interpreter paths. Each runtime test uses its
-own pytest temporary workspace for sessions, files, traces, and packages, so
-parallel workers do not share writable interview state. The gate prints
-per-family pass/fail/skip counts in either mode. A lane that is missing, cannot
-import the runtime, or belongs to the wrong family fails before pytest runs,
-and a family that contributes no passing coverage fails the session, so the
-gate can never pass by skipping its intended coverage. `mise run sync:da19` /
-`mise run sync:da110` (re)provision one family without running the gate.
+isolated `.venv-da110` (docassemble 1.10.18) environment, points
+`DASIMULATOR_REAL_PYTHON` at its interpreter, and runs the real-runtime
+contract tests, including the screen-trace acceptance scenario, with the
+external corpus excluded. By default it uses `min(4, CPU count)` pytest-xdist
+workers, falling back to two when no CPU probe answers; set
+`DASIMULATOR_RUNTIME_WORKERS=1` for a serial comparison/debug run, or set it to
+any count in the accepted range. The count is bounded to 1–8 rather than using
+every detected CPU, and every worker inherits the explicit interpreter path.
+Each runtime test uses its own pytest temporary workspace for sessions, files,
+traces, and packages, so parallel workers do not share writable interview
+state. The gate prints pass/fail/skip counts in either mode. A lane that is
+missing, cannot import the runtime, or reports the dropped legacy family fails
+before pytest runs, and a run that contributes no passing coverage fails the
+session, so the gate can never pass by skipping its intended coverage.
+`mise run sync:da110` (re)provisions the lane without running the gate.
 
 Both gate scripts use the shared `scripts/runtime-lane-preflight` for lane
 executability, importability, family validation, and version reporting; their
@@ -1143,43 +1141,32 @@ target package's interpreter (which supplies `docassemble` and `python-docx`):
 scripts/test-real-runtime /path/to/target/package/.venv/bin/python
 ```
 
-Pass a second interpreter to also run the cross-family contract against
-docassemble 1.9.x:
-
-```sh
-scripts/test-real-runtime /path/to/1.10/package/.venv/bin/python \
-  /path/to/1.9/package/.venv/bin/python
-```
-
-The repo can provision both target interpreters itself from the `da19` /
-`da110` dependency groups in `pyproject.toml`, which also pin the tested
-`docassemble.AssemblyLine` / `docassemble.ALToolbox` pair for each family
+The repo can provision the target interpreter itself from the `da110`
+dependency group in `pyproject.toml`, which also pins the tested
+`docassemble.AssemblyLine` / `docassemble.ALToolbox` pair
 (see [docs/runtime-compatibility.md](https://github.com/jpagh/docassemble-simulator/blob/main/docs/runtime-compatibility.md)):
 
 ```sh
 mise run test:all-da
 ```
 
-This syncs isolated `.venv-da19` (docassemble 1.9.x) and `.venv-da110`
-(1.10.x) environments, including the AssemblyLine compatibility fixture and
-target smoke path, and runs the whole suite once with both lanes wired up
-(`DASIMULATOR_REAL_PYTHON*` pointing at those interpreters), so every
-cross-family contract test exercises the modern and legacy runtimes. It is the
-aggregate lane: fast tests plus both families, plus the corpus tests when their
+This syncs the isolated `.venv-da110` (docassemble 1.10.18) environment,
+including the AssemblyLine compatibility fixture and target smoke path, and
+runs the whole suite once with the runtime wired up
+(`DASIMULATOR_REAL_PYTHON` pointing at that interpreter). It is the aggregate
+lane: fast tests plus the runtime contract, plus the corpus tests when their
 fixtures are available. The compatibility gate proper is `mise run
-test:runtime`, which runs the same two lanes against the runtime contract only.
-Use `mise run sync:da19` / `mise run sync:da110` to (re)provision one family
-without running the suite.
+test:runtime`, which runs the same lane against the runtime contract only.
+Use `mise run sync:da110` to (re)provision it without running the suite.
 
-There is no CI runner for the 1.9.x lane yet: `mise run test:runtime` is the
-manual regression gate that must pass before changes to the runtime
-compatibility layer merge (issue #1, story 23).
+`mise run test:runtime` is the manual regression gate that must pass before
+changes to the runtime compatibility layer merge (issue #1, story 23).
 
 The real-runtime tests use the current pytest interpreter when the runtime
 is installed; set `DASIMULATOR_REAL_PYTHON` to use a separate target
-environment and `DASIMULATOR_REAL_PYTHON_19` for the 1.9.x lane. Without
-either runtime, they skip; a configured target that
-cannot run the tests fails clearly. The fast suite's stubbed runtime tests
+environment. Without a runtime, they skip; a configured target that
+cannot run the tests fails clearly. A 1.9.x interpreter now fails with the
+drop message instead of skipping. The fast suite's stubbed runtime tests
 never require `docassemble`. Generated-PDF download screens are satisfied with
 DOCX artifacts locally; real PDF validation remains a deployment concern, and
 the simulator gate is DOCX artifact rendering and content inspection.
@@ -1223,9 +1210,9 @@ alongside expected/unexpected counts. Set
 `DASIMULATOR_DEMO_PYTHON` for the interpreter used by the script itself.
 
 Releases are cut with `mise run release`. A release first visibly runs the
-slow two-family runtime compatibility gate (`mise run test:runtime`, which
-also runs the CPython 3.10 fast lane, excluding the external corpus), then
-bumps the patch digit, pushes the commit and annotated tag, and publishes the
+slow runtime compatibility gate (`mise run test:runtime`, excluding the
+external corpus), then bumps the patch digit, pushes the commit and annotated
+tag, and publishes the
 GitHub release with notes generated from the commits since the previous tag.
 Publishing the GitHub release triggers
 `.github/workflows/python-publish.yml`, which verifies the release tag matches

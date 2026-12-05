@@ -11,7 +11,6 @@ import pytest
 from test_real_runtime import (  # noqa: F401 - fixtures registered by import
     family_python,
     real_python,
-    real_python_19,
     real_workspace,
     worker_journey,
 )

@@ -98,17 +98,13 @@ def _probe_interpreter(env_var, description):
 def real_python():
     # Run against the interpreter executing pytest by default.  The override
     # remains useful for a separately provisioned target package.
-    return _probe_interpreter("DASIMULATOR_REAL_PYTHON", "1.10+")
-
-
-@pytest.fixture
-def real_python_19():
-    # A separately provisioned docassemble 1.9.x target-package interpreter,
-    # or None when absent.  The family fixture below decides whether the
-    # absence skips, so requesting this fixture never skips the modern lane.
-    if not os.environ.get("DASIMULATOR_REAL_PYTHON_19"):
-        return None
-    return _probe_interpreter("DASIMULATOR_REAL_PYTHON_19", "1.9.x")
+    interpreter = _probe_interpreter("DASIMULATOR_REAL_PYTHON", "1.10.18+")
+    if _runtime_family(interpreter) != MODERN:
+        pytest.fail(
+            "docassemble 1.9.x is no longer supported: provision a 1.10.18+ "
+            "target-package interpreter (see docs/runtime-compatibility.md)"
+        )
+    return interpreter
 
 
 def _runtime_family(interpreter):
@@ -130,17 +126,15 @@ def _assert_question_screen(screen, case: RuntimeFamily) -> None:
         assert leaked not in screen, (case.label, leaked)
 
 
-@pytest.fixture(params=[MODERN, LEGACY])
-def family_python(request, real_python, real_python_19):
-    """One RuntimeFamily per supported runtime family.
+@pytest.fixture
+def family_python(real_python):
+    """The single supported docassemble runtime family.
 
-    The legacy entry skips when no 1.9.x interpreter is provisioned.
+    The fixture keeps its name so the contract tests read the same as they did
+    when a legacy entry existed; docassemble 1.9.x is no longer provisioned or
+    supported (see docs/adr/0020-drop-docassemble-1-9-and-python-before-3-12.md).
     """
-    if request.param == MODERN:
-        return RuntimeFamily("1.10+", real_python, MODERN)
-    if real_python_19 is None:
-        pytest.skip("set DASIMULATOR_REAL_PYTHON_19 to a 1.9.x interpreter")
-    return RuntimeFamily("1.9.x", real_python_19, LEGACY)
+    return RuntimeFamily("1.10+", real_python, MODERN)
 
 
 @pytest.fixture

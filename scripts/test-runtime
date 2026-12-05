@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Two-family real-runtime compatibility gate (issue #11).
+# Real-runtime compatibility gate (issue #11).
 #
-# `mise run test:runtime` depends on `sync:da19` and `sync:da110`, so the lanes
-# below are already provisioned by the time this script runs. The script
-# validates those lanes, targets them explicitly, and runs the `real_runtime`
-# contract selection (including screen-trace acceptance) with the external
-# corpus excluded. A missing, broken, or wrong-family lane exits before pytest;
-# an empty selection exits nonzero. tests/_runtime_gate.py additionally fails a
-# green run when a family contributed no passing coverage.
+# `mise run test:runtime` depends on `sync:da110`, so the lane below is already
+# provisioned by the time this script runs. The script validates that lane,
+# targets it explicitly, and runs the `real_runtime` contract selection
+# (including screen-trace acceptance) with the external corpus excluded. A
+# missing, broken, or wrong-family lane exits before pytest; an empty selection
+# exits nonzero. tests/_runtime_gate.py additionally fails a green run when the
+# contract family contributed no passing coverage.
 #
 # Runtime tests are safe to distribute because every test uses pytest's
 # per-test temporary workspace. The default follows the machine but stays
@@ -16,13 +16,12 @@
 # two instead of assuming a large machine. Set DASIMULATOR_RUNTIME_WORKERS=1
 # for serial debugging.
 #
-# usage: scripts/test-runtime [--modern PATH] [--legacy PATH] [pytest args...]
+# usage: scripts/test-runtime [--modern PATH] [pytest args...]
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 modern="$repo_root/.venv-da110/bin/python"
-legacy="$repo_root/.venv-da19/bin/python"
 
 detect_cpu_count() {
   local detected=""
@@ -62,12 +61,8 @@ while [[ $# -gt 0 ]]; do
       modern=$2
       shift 2
       ;;
-    --legacy)
-      legacy=$2
-      shift 2
-      ;;
     -h | --help)
-      echo "usage: scripts/test-runtime [--modern PATH] [--legacy PATH] [pytest args...]" >&2
+      echo "usage: scripts/test-runtime [--modern PATH] [pytest args...]" >&2
       exit 0
       ;;
     *)
@@ -84,10 +79,8 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 
 runtime_lane_preflight "modern" "$modern" "modern" "sync:da110" "runtime gate"
-runtime_lane_preflight "legacy" "$legacy" "legacy" "sync:da19" "runtime gate"
 
 export DASIMULATOR_REAL_PYTHON="$modern"
-export DASIMULATOR_REAL_PYTHON_19="$legacy"
 export DASIMULATOR_RUNTIME_GATE=1
 
 cd "$repo_root"

@@ -43,13 +43,9 @@
     description = "Run tests without real runtimes or the external corpus"
     run         = "uv run pytest -q -m 'not real_runtime and not corpus'"
 
-[tasks."test:py310"]
-    description = "Run the fast suite on CPython 3.10 for legacy docassemble 1.9.x targets"
-    run         = "env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-310 uv run --python 3.10 pytest -q -m 'not real_runtime and not corpus'"
-
 [tasks."test:runtime"]
-    description = "Two-family runtime gate plus the CPython 3.10 fast lane: provisions both lanes and fails if a family is skipped"
-    depends     = ["sync:da19", "sync:da110", "test:py310"]
+    description = "Runtime gate: provisions the docassemble lane and fails if the contract family is skipped"
+    depends     = ["sync:da110"]
     run         = "scripts/test-runtime"
 
 [tasks."test:corpus"]
@@ -57,18 +53,14 @@
     depends     = ["sync:da110"]
     run         = "scripts/test-corpus"
 
-[tasks."sync:da19"]
-    description = "Provision .venv-da19 with docassemble 1.9.x for the real-runtime lane"
-    run         = "env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-da19 uv sync --group da19"
-
 [tasks."sync:da110"]
     description = "Provision .venv-da110 with docassemble 1.10.x for the real-runtime lane"
     run         = "env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-da110 uv sync --group da110"
 
 [tasks."test:all-da"]
-    description = "Aggregate lane: whole suite with both runtime families wired (corpus tests need their fixtures)"
-    depends     = ["sync:da19", "sync:da110"]
-    run         = "env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-da110 DASIMULATOR_REAL_PYTHON=\"$PWD/.venv-da110/bin/python\" DASIMULATOR_REAL_PYTHON_19=\"$PWD/.venv-da19/bin/python\" uv run --group da110 pytest -q"
+    description = "Aggregate lane: whole suite with the docassemble runtime wired (corpus tests need their fixtures)"
+    depends     = ["sync:da110"]
+    run         = "env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-da110 DASIMULATOR_REAL_PYTHON=\"$PWD/.venv-da110/bin/python\" uv run --group da110 pytest -q"
 
 [tasks.pre-commit]
     description = "Lint, format, and fast-test before committing"

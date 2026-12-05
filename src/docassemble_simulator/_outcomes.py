@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Generic, TypeVar
+from typing import Any
 
 from docassemble_simulator._compat import StrEnum
 from docassemble_simulator._diagnostics import Diagnostic
@@ -81,11 +81,8 @@ class PublishedAttachment:
     structure: str | None = None
 
 
-T = TypeVar("T")
-
-
 @dataclass(frozen=True)
-class Outcome(Generic[T]):
+class Outcome[T]:
     ok: bool
     result: T | None = None
     error: Failure | None = None

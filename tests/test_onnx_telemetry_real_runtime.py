@@ -15,7 +15,6 @@ from test_real_runtime import (  # noqa: F401 - fixtures registered by import
     _environment,
     family_python,
     real_python,
-    real_python_19,
 )
 
 from docassemble_simulator.runner import SimulatorRunner

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 import pytest
-from test_real_runtime import family_python, real_python, real_python_19  # noqa: F401
+from test_real_runtime import family_python, real_python  # noqa: F401
 from test_submission_acceptance import _execute
 
 pytestmark = [pytest.mark.real_runtime, pytest.mark.corpus]

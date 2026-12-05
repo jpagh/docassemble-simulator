@@ -7,110 +7,88 @@ failure means.
 
 ## Tested matrix
 
-> **Support window.** 26.12.0 is the final release that provisions the legacy
-> docassemble 1.9.x lane and supports CPython 3.10/3.11. The next release drops
-> the legacy family and requires CPython 3.12+ with docassemble 1.10.18+; on
-> 3.10/3.11 `pip` keeps selecting 26.12.0 because it is the last wheel whose
-> `Requires-Python` admits those interpreters.
-
 A dependency lower bound is not evidence that every later release works
-together. The matrix below is provisioned from the `da19` / `da110` dependency
-groups in `pyproject.toml` and exercised by the runtime gate
-(`mise run test:runtime`, contract files `tests/test_real_runtime.py` and
+together. The matrix below is provisioned from the `da110` dependency group in
+`pyproject.toml` and exercised by the runtime gate (`mise run test:runtime`,
+contract files `tests/test_real_runtime.py` and
 `tests/test_trace_real_runtime.py`).
 
-| Runtime family | docassemble-base | docassemble-webapp | docassemble.AssemblyLine | docassemble.ALToolbox |
-| --- | --- | --- | --- | --- |
-| legacy 1.9.x | 1.9.13 | 1.9.13 | 4.10.0 | 0.19.2 |
-| modern 1.10.x | 1.10.18 | 1.10.18 | 4.10.0 | 0.19.2 |
+| docassemble-base | docassemble-webapp | docassemble.AssemblyLine | docassemble.ALToolbox |
+| --- | --- | --- | --- |
+| 1.10.18 | 1.10.18 | 4.10.0 | 0.19.2 |
 
-Both lanes run on CPython 3.12+; the AssemblyLine release requires it. The
-`da19` / `da110` groups attach the AssemblyLine packages only on Python 3.12+
-for that reason. The simulator package itself supports CPython 3.10 and newer:
-a legacy 1.9.x target that does not use AssemblyLine can run there, and
-`mise run test:py310` (also part of the release gate) exercises the fast suite
-on 3.10. docassemble 1.10.6 and newer require CPython 3.12, so the `da110`
-group states its 1.10 requirement with a `python_version >= '3.12'` marker and
-falls back to 1.9.13 below that: on 3.10/3.11 the modern lane provisions the
-legacy family, and a 1.10.x target on such an interpreter should upgrade the
-interpreter to 3.12 rather than pin an older 1.10. Anything outside a tested
-row is unclaimed: the simulator reports the installed pair instead of guessing.
+**Support window.** docassemble 1.9.x and CPython 3.10/3.11 were supported
+through 26.12.0, the final release that provisioned the legacy lane. Later
+releases require CPython 3.12+ with docassemble 1.10.18+; on 3.10/3.11 `pip`
+keeps selecting 26.12.0 because it is the last wheel whose `Requires-Python`
+admits those interpreters. See
+[ADR 0020](adr/0020-drop-docassemble-1-9-and-python-before-3-12.md). A 1.9.x
+target is no longer a tested row: the simulator still reports the installed
+pair instead of guessing, but nothing exercises that interface any more.
 
-The matrix deliberately keeps a family split. `docassemble.AssemblyLine 4.10.0`
-reaches `docassemble.ALToolbox 0.19.2`, whose `markitdown[pdf]` chain needs a
-`pdfminer-six` release newer than the exact pin in `docassemble-base 1.9.13`;
-the lock keeps the legacy lane installable by selecting a compatible
-`markitdown` (`0.1.3` with `pdfminer-six` 20251228, where the modern lane gets
-`0.1.4` with 20260107) and constraining `onnxruntime`. Reproduce the lanes with:
+The lane runs on CPython 3.12+, which AssemblyLine also requires. The simulator
+package itself requires CPython 3.12 for the same reason: docassemble 1.10.6
+and newer do, so a 1.10.x target cannot run on an older interpreter anyway.
+Anything outside the row above is unclaimed: provision the tested pair, or
+expect the simulator to report the installed versions rather than promise
+compatibility. Reproduce the lane with:
 
 ```sh
-mise run test:runtime # provision both lanes and run the compatibility gate
-mise run test:all-da  # aggregate lane: whole suite with both families wired
+mise run test:runtime # provision the lane and run the compatibility gate
+mise run test:all-da  # aggregate lane: whole suite with the runtime wired
 ```
 
 ## Native build prerequisites
 
-`docassemble-base 1.9.13` pins `numpy==2.2.6` and `scipy==1.15.3`, and neither
-pin publishes a cp314 wheel. With the CPython 3.14 interpreter the legacy lane
-currently provisions, both are built from source, and scipy's meson configure
-needs a BLAS/LAPACK it can find through pkg-config or CMake. (The modern lane
-at 1.10.18 pins `numpy==2.5.5` and `scipy==1.18.1`, which ship cp314 wheels, so
-it builds neither.)
-Homebrew's `openblas` is keg-only, so its `openblas.pc` is not on the default
-pkg-config search path. Export the path (or configure it in the machine's
-global mise config) before provisioning:
-
-```sh
-PKG_CONFIG_PATH=/opt/homebrew/opt/openblas/lib/pkgconfig uv sync --group da110
-```
-
-Without it, provisioning fails while building `scipy==1.15.3` with
-`Dependency "OpenBLAS" not found`. The first cold provision compiles numpy and
-scipy (minutes) and caches the built wheels; later syncs reuse them. A lane
-interpreter of CPython 3.12 or 3.13 avoids the source build entirely, because
-both pins ship cp313 wheels. None of this reaches the published package: the
-simulator itself depends only on `pyyaml`, and the target project's own
-`docassemble-base` pin decides whether an install has to build scipy.
+The 1.10.18 lane pins `numpy==2.5.5` and `scipy==1.18.1`, which publish cp314
+wheels, so a CPython 3.14 provision installs wheels and builds nothing. The
+earlier 1.9.13 lane was the one that pinned `numpy==2.2.6`/`scipy==1.15.3` and
+needed Homebrew's keg-only `openblas` on `PKG_CONFIG_PATH` for scipy's meson
+configure; that requirement left with the legacy lane. None of this reaches the
+published package: the simulator itself depends only on `esprima2` and
+`pyyaml`, and the target project's own `docassemble-base` pin decides what an
+install has to build.
 
 ## Runtime gate
 
-`mise run test:runtime` is the compatibility gate. It provisions both lanes,
-exports `DASIMULATOR_REAL_PYTHON` and `DASIMULATOR_REAL_PYTHON_19`, and selects
-the `real_runtime` contract tests, including screen-trace acceptance, with the
-external corpus excluded. The gate uses `min(4, CPU count)` bounded
-pytest-xdist workers by default, falling back to two when neither CPU probe
-answers; set `DASIMULATOR_RUNTIME_WORKERS` to 1 for serial debugging or
-comparison, or to any count in the accepted range (1–8). Every worker inherits
-both explicit interpreter paths, and the contract's per-test temporary
-workspaces keep sessions, files, traces, and packages isolated. `scripts/test-runtime` performs that selection
-and preflights both lanes; it fails before pytest when a lane interpreter is
-missing, cannot import the runtime, or reports the wrong family, and prints the
-`mise run sync:*` command that provisions it. `tests/_runtime_gate.py` then
-fails a session in which a required family contributed no passing test, or in
-which a lane interpreter variable is absent, so a run cannot satisfy the gate
-by skipping the coverage it exists to exercise. Individually skipped
-capability tests (for example a lane without AssemblyLine) stay legitimate
-skips. The gate reports pass/fail/skip counts for each family so serial and
-parallel runs can be compared without treating a missing lane as a speedup.
-On 2026-10-10, on the same macOS Apple Silicon machine with warmed runtime
-caches, the full selection took 952.27 seconds serially (1 worker) and 517.19
-seconds with 2 workers. Both runs reported 23 modern and 19 legacy passes with
-no skips or failures; the difference is an observation, not a promised speedup.
+`mise run test:runtime` is the compatibility gate. It provisions the lane,
+exports `DASIMULATOR_REAL_PYTHON`, and selects the `real_runtime` contract
+tests, including screen-trace acceptance, with the external corpus excluded.
+The gate uses `min(4, CPU count)` bounded pytest-xdist workers by default,
+falling back to two when neither CPU probe answers; set
+`DASIMULATOR_RUNTIME_WORKERS` to 1 for serial debugging or comparison, or to
+any count in the accepted range (1–8). Every worker inherits the explicit
+interpreter path, and the contract's per-test temporary workspaces keep
+sessions, files, traces, and packages isolated. `scripts/test-runtime` performs
+that selection and preflights the lane; it fails before pytest when the
+interpreter is missing, cannot import the runtime, or reports the legacy
+family, and prints the `mise run sync:da110` command that provisions it.
+`tests/_runtime_gate.py` then fails a session in which the required family
+contributed no passing test, or in which `DASIMULATOR_REAL_PYTHON` is absent,
+so a run cannot satisfy the gate by skipping the coverage it exists to
+exercise. Individually skipped capability tests (for example a lane without
+AssemblyLine) stay legitimate skips. The gate reports pass/fail/skip counts so
+serial and parallel runs can be compared without treating a missing lane as a
+speedup. On 2026-12-05, on a macOS Apple Silicon machine with warmed runtime
+caches, the full selection took 946.72 seconds with 4 workers and reported 301
+passing contract tests (plus 3 capability skips) for the 1.10.18 lane.
 
 `mise run test:all-da` remains the aggregate lane: it runs the whole suite
-(fast tests, both runtime families, and corpus tests when their fixtures are
-available) inside the modern lane interpreter. Prefer the gate for the
+(fast tests, the runtime contract, and corpus tests when their fixtures are
+available) inside the runtime interpreter. Prefer the gate for the
 compatibility contract and `mise run test:corpus` for the external corpus
-canary; neither is part of the other. The corpus gate provisions the modern
-lane itself, validates the external fixture checkout before pytest, and fails
+canary; neither is part of the other. The corpus gate provisions the lane
+itself, validates the external fixture checkout before pytest, and fails
 when the canary would otherwise pass by skipping (see README).
 
 ## ONNX Runtime telemetry teardown
 
 The Linux aarch64 evidence below was revalidated with docassemble-base and
 docassemble-webapp both at 1.10.13 in the modern lane and both at 1.9.13 in the
-legacy lane, with ONNX Runtime 1.30.0 in each. The original modern observation
-used a stale 1.10.10 environment, not the 1.10.13 matrix pin.
+then-supported legacy lane, with ONNX Runtime 1.30.0 in each. The original
+modern observation used a stale 1.10.10 environment, not the 1.10.13 matrix
+pin; the modern pin has since moved to 1.10.18 and the legacy lane was dropped
+in favour of it.
 
 ONNX Runtime 1.30.0 (AssemblyLine → ALToolbox → markitdown → magika)
 can race a telemetry HTTP callback during native static destruction on macOS,
@@ -144,8 +122,8 @@ With that pre-import switch, neither the telemetry directory nor its files are
 created on Linux, demonstrating prevention of the SDK initialization implicated
 in the crash. The isolated-cache regression in
 `tests/test_onnx_telemetry_real_runtime.py` verifies this through the actual
-runner, worker CLI, and one-shot CLI launch paths in both lanes, without a
-network service or a dependency-pin change. Its observation path follows
+runner, worker CLI, and one-shot CLI launch paths, without a network service or
+a dependency-pin change. Its observation path follows
 upstream `posix/device_id.cc`: Linux uses
 `$XDG_CACHE_HOME/Microsoft/DeveloperTools/.onnxruntime`, while Apple ignores XDG
 and uses `$HOME/Library/Application Support/Microsoft/DeveloperTools/.onnxruntime`.
@@ -156,12 +134,11 @@ create `deviceid` and `onnxruntime.db`; the pre-import switch creates neither)
 are **opt-in diagnostics**, skipped by default and isolated in subprocesses.
 They deliberately enable telemetry, can emit network traffic, and can themselves
 trigger the macOS abort (#73; microsoft/onnxruntime#33251). They are not part of
-the default gate. To opt in with provisioned lanes:
+the default gate. To opt in with a provisioned lane:
 
 ```sh
 DASIMULATOR_TELEMETRY_DIAGNOSTICS=1 \
 DASIMULATOR_REAL_PYTHON="$PWD/.venv-da110/bin/python" \
-DASIMULATOR_REAL_PYTHON_19="$PWD/.venv-da19/bin/python" \
 uv run pytest -q tests/test_onnx_telemetry_real_runtime.py -k diagnostic -m real_runtime
 ```
 
@@ -170,13 +147,13 @@ Two separate Linux campaigns were recorded (these are not interchangeable
 workload counts):
 
 - The revalidation recorded here completed **three worker journeys plus three
-  fresh-worker saved-session reloads per lane**, both idle and under two-process
-  CPU load: complete screen traces, drained authored diagnostics, reloadable
-  sessions, acknowledged shutdown, exit 0, no abort stderr, and no surviving
-  children in both lanes.
+  fresh-worker saved-session reloads per provisioned interpreter**, both idle
+  and under two-process CPU load: complete screen traces, drained authored
+  diagnostics, reloadable sessions, acknowledged shutdown, exit 0, no abort
+  stderr, and no surviving children in either interpreter.
 - #73's closing comment records a separate run of **five idle plus five
-  CPU-loaded journeys per lane**, fresh-worker saved-session reloads, and ten
-  bare imports per lane, all exiting 0 without abort stderr.
+  CPU-loaded journeys per provisioned interpreter**, fresh-worker saved-session
+  reloads, and ten bare imports each, all exiting 0 without abort stderr.
 
 Neither campaign proves that macOS exits are fixed. The exact
 acknowledged-shutdown/SIGABRT/stderr exemption, its warning
@@ -187,24 +164,31 @@ process exit nor blanket stderr suppression is used.
 ## Dependency pinning and security alerts
 
 `docassemble-base` and `docassemble-webapp` pin their entire dependency tree
-with `==`, so each lane installs the versions upstream chose rather than the
+with `==`, so the lane installs the versions upstream chose rather than the
 newest compatible ones. GitHub's dependency graph reports the resulting
 advisories against `uv.lock`; they belong to the emulated runtime, not to the
 simulator.
 
-- The published package depends only on `pyyaml`, so no advisory reaching the
-  lock through `da19`/`da110` reaches an installed `docassemble-simulator`.
-- The lanes deliberately keep upstream's exact pins. Overriding them would make
+- The published package depends only on `esprima2` and `pyyaml`, so no advisory
+  reaching the lock through `da110` reaches an installed
+  `docassemble-simulator`.
+- The lane deliberately keeps upstream's exact pins. Overriding them would make
   the real-runtime lane exercise a dependency set that no docassemble server
   runs, which is the one thing that lane exists to prevent.
-- Refreshing a lane is a deliberate act, not a scheduled bump. The group
+- Refreshing the lane is a deliberate act, not a scheduled bump. The group
   specifiers float within `<1.11`, so `uv lock --upgrade` silently moves the
   lane: re-run `mise run test:runtime`, then update the matrix row above.
 
-Four of those advisories have no patched release at all, so a fully green
-security tab is not reachable while the matrix exists. The accepted-risk
-decision, with the measured effect of each alternative, is recorded in
-[ADR-0015](adr/0015-compatibility-matrix-alerts-are-accepted.md).
+Triage of the 105 open advisories at 26.12.0 (the last two-lane lock): 81 came
+only from the legacy fork's older pins (Pillow 12.0.0, aiohttp 3.13.5,
+soupsieve 2.8.1, pyasn1 0.6.3, and similar), and dropping that fork removed
+them. The 24 that remain are all `nltk==3.9.2`, exactly pinned by
+`docassemble-base`/`docassemble-webapp` 1.10.18; every patched release (3.9.4
+for the downloader traversal, 3.10.4 for the parser DoS cluster) is newer than
+that pin, so fixing them means upstream bumping their own pin. A fully green
+security tab is therefore not reachable while the matrix exists. The
+accepted-risk decision, with the measured effect of each alternative, is
+recorded in [ADR-0015](adr/0015-compatibility-matrix-alerts-are-accepted.md).
 
 ## Legacy namespace shims and setuptools
 

@@ -4,6 +4,11 @@ status: accepted
 
 # Compatibility-matrix dependency alerts are accepted, not patched
 
+> **Partially superseded by [ADR-0020](0020-drop-docassemble-1-9-and-python-before-3-12.md):**
+> the legacy `da19` lane was dropped and CPython 3.12 became the floor,
+> which removed the 81 legacy-only advisories. The acceptance of the
+> remaining upstream-pinned advisories stands.
+
 `docassemble-base` and `docassemble-webapp` pin their whole dependency tree
 with `==`, so the `da19` and `da110` lanes install exactly the versions upstream
 chose. Several of those versions carry published advisories. `nltk==3.9.2`
@@ -15,8 +20,9 @@ dependency set that no docassemble server runs.
 
 ## Decision
 
-- Neither lane overrides a docassemble pin, and `da19` keeps its deliberately
-  old 1.9.13 fixture even though it carries the most advisories.
+- Neither lane overrides a docassemble pin. ~~`da19` keeps its deliberately
+  old 1.9.13 fixture even though it carries the most advisories.~~
+  Superseded by ADR-0020: that lane no longer exists.
 - The simulator ships only `pyyaml`, so no advisory present in `uv.lock`
   reaches an installed `docassemble-simulator`.
 - Lock refreshes stay deliberate: raise the group specifier or run

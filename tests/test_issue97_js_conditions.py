@@ -1,7 +1,7 @@
 """Separate enablement and settled submission eligibility on both runtimes (#97)."""
 
 import pytest
-from test_real_runtime import family_python, real_python, real_python_19  # noqa: F401
+from test_real_runtime import family_python, real_python  # noqa: F401
 from test_submission_acceptance import _execute, _submission_interview
 
 pytestmark = pytest.mark.real_runtime
