@@ -666,10 +666,7 @@ def canonical_variable_name(
         return _fallback_canonical_name(template_name, namespace, is_generic=is_generic)
 
 
-def _undefine_variables(user_dict: dict[str, Any], *names: str) -> None:
-    # Keep the parameter named ``user_dict``: docassemble 1.9.x's
-    # ``undefine()`` walks ``frame.f_locals`` looking for ``'user_dict'``
-    # (1.10+ reads the active ContextVar instead).
+def _undefine_variables(namespace: dict[str, Any], *names: str) -> None:
     unique = list(dict.fromkeys(name for name in names if name))
     if not unique:
         return
@@ -682,17 +679,17 @@ def _undefine_variables(user_dict: dict[str, Any], *names: str) -> None:
         pass
     for name in unique:
         if name.isidentifier():
-            user_dict.pop(name, None)
+            namespace.pop(name, None)
             continue
         try:
             tree = ast.parse(name, mode="eval").body
             if isinstance(tree, ast.Attribute):
-                parent = eval(ast.unparse(tree.value), user_dict)
+                parent = eval(ast.unparse(tree.value), namespace)
                 if hasattr(parent, tree.attr):
                     delattr(parent, tree.attr)
             elif isinstance(tree, ast.Subscript):
-                parent = eval(ast.unparse(tree.value), user_dict)
-                key = eval(ast.unparse(tree.slice), user_dict)
+                parent = eval(ast.unparse(tree.value), namespace)
+                key = eval(ast.unparse(tree.slice), namespace)
                 del parent[key]
         except Exception as error:  # noqa: BLE001 - best-effort stub undefine
             logger.debug("could not undefine stub variable %r: %s", name, error)

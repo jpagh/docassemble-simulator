@@ -55,13 +55,9 @@ fields:
     alYearLabel: ${ word('Year') }
 """
 
-#: Dependency pairs the real-runtime lane provisions and tests together.
+#: Dependency pair the real-runtime lane provisions and tests together.
 #: A dependency lower bound is not evidence that arbitrary later releases work.
 SUPPORTED_MATRIX = (
-    (
-        "docassemble 1.9.x with docassemble.AssemblyLine 4.10.x "
-        "(docassemble.ALToolbox 0.19.x)"
-    ),
     (
         "docassemble 1.10.x with docassemble.AssemblyLine 4.10.x "
         "(docassemble.ALToolbox 0.19.x)"
@@ -88,8 +84,11 @@ _ASSEMBLYLINE_DISTRIBUTIONS = (
 )
 _ASSEMBLYLINE_MODULES = ("docassemble.AssemblyLine", "docassemble.ALToolbox")
 _FAMILY_LABELS = {
-    "legacy": "legacy (docassemble 1.9.x)",
     "modern": "modern (docassemble 1.10.x)",
+    "unsupported": (
+        "unsupported (docassemble 1.10.18+ required; "
+        "docassemble 1.9.x was last supported in 26.12.0)"
+    ),
     "unknown": "unknown (docassemble runtime not importable)",
 }
 
@@ -135,12 +134,12 @@ def _module_available(name: str) -> bool:
 
 
 def runtime_family() -> str:
-    """Classify the installed runtime as legacy, modern, or unknown."""
+    """Classify the installed runtime as modern, unsupported, or unknown."""
     if not _module_available("docassemble.base"):
         return "unknown"
     if _module_available("docassemble.base.thread_context"):
         return "modern"
-    return "legacy"
+    return "unsupported"
 
 
 def collect_environment() -> RuntimeEnvironment:

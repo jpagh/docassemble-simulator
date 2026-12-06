@@ -128,32 +128,31 @@ class NamespaceAwareList:
 
     docassemble stores ``object_checkboxes``/``object_multiselect`` answers in
     a ``DAList`` whose ``elements`` attribute is the underlying Python list.
-    Docassemble 1.9.x's ``get_user_dict()`` walks the call stack, so a mutation
-    that resolves interview state only works when the caller runs inside the
-    interview namespace, as the real server's answer handling does. Every
-    mutation is frame-checked for the same reason.
+    Interview code that calls ``get_user_dict()`` resolves the active interview
+    namespace from the runtime context, so every mutation verifies that the
+    active namespace is bound.
     """
 
     def __init__(self, values=(), **kwargs):
         self.elements = list(values)
         self.gathered = False
 
-    def _require_frame(self, operation):
+    def _require_namespace(self, operation):
         from docassemble.base import functions
 
         if "frame_probe" not in functions.get_user_dict():
             raise RuntimeError(f"the interview namespace is unavailable to {operation}")
 
     def append(self, item):
-        self._require_frame("append")
+        self._require_namespace("append")
         self.elements.append(item)
 
     def remove(self, item):
-        self._require_frame("remove")
+        self._require_namespace("remove")
         self.elements.remove(item)
 
     def clear(self):
-        self._require_frame("clear")
+        self._require_namespace("clear")
         self.elements.clear()
 
     def __len__(self):
@@ -161,30 +160,6 @@ class NamespaceAwareList:
 
     def names(self):
         return [item.instanceName for item in self.elements]
-
-
-@pytest.fixture
-def legacy_frame_resolution(monkeypatch):
-    """Install docassemble 1.9.x's frame-walking ``get_user_dict()``.
-
-    1.10+ keeps the interview in a context variable that the simulator already
-    sets; 1.9 walks the call stack looking for the frame that owns
-    ``_internal``.
-    """
-    functions = sys.modules["docassemble.base.functions"]
-
-    def legacy_get_user_dict():
-        # The scan stops at the module-level frame ``exec(source, namespace)``
-        # creates, whose ``f_locals`` is the live namespace dict itself, so a
-        # caller that mutated the result would mutate the interview.
-        frame = sys._getframe(1)
-        while frame is not None:
-            if "_internal" in frame.f_locals:
-                return frame.f_locals
-            frame = frame.f_back
-        return {}
-
-    monkeypatch.setattr(functions, "get_user_dict", legacy_get_user_dict, raising=False)
 
 
 class FakeInterview:
@@ -2589,7 +2564,7 @@ def test_continue_button_is_answerable_and_defaultable(
 
 
 def test_object_checkbox_append_runs_inside_the_interview_namespace(
-    tmp_path, monkeypatch, da_stubs, legacy_frame_resolution
+    tmp_path, monkeypatch, da_stubs
 ):
     execution, _, _ = _execution(
         tmp_path, monkeypatch, da_stubs, FrameAwareCheckboxInterview
@@ -2641,7 +2616,7 @@ class EmptyChoiceCheckboxInterview(FakeInterview):
 
 
 def test_object_checkbox_keeps_elements_the_screen_did_not_offer(
-    tmp_path, monkeypatch, da_stubs, legacy_frame_resolution
+    tmp_path, monkeypatch, da_stubs
 ):
     execution, _, _ = _execution(
         tmp_path, monkeypatch, da_stubs, OffScreenSelectionCheckboxInterview
@@ -2873,7 +2848,7 @@ class SeededChoiceCheckboxInterview(FrameAwareCheckboxInterview):
 
 
 def test_object_checkbox_preserves_the_order_of_existing_selections(
-    tmp_path, monkeypatch, da_stubs, legacy_frame_resolution
+    tmp_path, monkeypatch, da_stubs
 ):
     execution, _, _ = _execution(
         tmp_path, monkeypatch, da_stubs, ReversedOrderCheckboxInterview
@@ -2887,9 +2862,7 @@ def test_object_checkbox_preserves_the_order_of_existing_selections(
     assert _shortlist_names(execution) == "['bob', 'alice']"
 
 
-def test_object_checkbox_removes_an_unticked_choice(
-    tmp_path, monkeypatch, da_stubs, legacy_frame_resolution
-):
+def test_object_checkbox_removes_an_unticked_choice(tmp_path, monkeypatch, da_stubs):
     execution, _, _ = _execution(
         tmp_path, monkeypatch, da_stubs, ReversedOrderCheckboxInterview
     )
@@ -2904,7 +2877,7 @@ def test_object_checkbox_removes_an_unticked_choice(
 
 
 def test_object_checkbox_empty_answer_unticks_every_rendered_choice(
-    tmp_path, monkeypatch, da_stubs, legacy_frame_resolution
+    tmp_path, monkeypatch, da_stubs
 ):
     execution, _, _ = _execution(
         tmp_path, monkeypatch, da_stubs, SeededChoiceCheckboxInterview
@@ -2918,7 +2891,7 @@ def test_object_checkbox_empty_answer_unticks_every_rendered_choice(
 
 
 def test_object_checkbox_leaves_an_element_alone_when_told_none(
-    tmp_path, monkeypatch, da_stubs, legacy_frame_resolution
+    tmp_path, monkeypatch, da_stubs
 ):
     execution, _, _ = _execution(
         tmp_path, monkeypatch, da_stubs, OffScreenSelectionCheckboxInterview
@@ -2934,7 +2907,7 @@ def test_object_checkbox_leaves_an_element_alone_when_told_none(
 
 
 def test_object_checkbox_rejects_an_unticked_unknown_choice(
-    tmp_path, monkeypatch, da_stubs, legacy_frame_resolution
+    tmp_path, monkeypatch, da_stubs
 ):
     execution, _, _ = _execution(
         tmp_path, monkeypatch, da_stubs, FrameAwareCheckboxInterview
@@ -3011,7 +2984,7 @@ class PredefinedEmptyChoiceCheckboxInterview(FakeInterview):
 
 
 def test_empty_choice_object_group_clears_inside_the_interview_namespace(
-    tmp_path, monkeypatch, da_stubs, legacy_frame_resolution
+    tmp_path, monkeypatch, da_stubs
 ):
     execution, _, _ = _execution(
         tmp_path, monkeypatch, da_stubs, PredefinedEmptyChoiceCheckboxInterview
@@ -3026,7 +2999,7 @@ def test_empty_choice_object_group_clears_inside_the_interview_namespace(
 
 
 def test_object_checkbox_rejects_a_ticked_unknown_choice(
-    tmp_path, monkeypatch, da_stubs, legacy_frame_resolution
+    tmp_path, monkeypatch, da_stubs
 ):
     execution, _, _ = _execution(
         tmp_path, monkeypatch, da_stubs, FrameAwareCheckboxInterview
@@ -3039,9 +3012,7 @@ def test_object_checkbox_rejects_a_ticked_unknown_choice(
     assert any("carol" in item for item in rejected.error.details["errors"])
 
 
-def test_object_radio_assigns_the_selected_object(
-    tmp_path, monkeypatch, da_stubs, legacy_frame_resolution
-):
+def test_object_radio_assigns_the_selected_object(tmp_path, monkeypatch, da_stubs):
     execution, _, _ = _execution(
         tmp_path, monkeypatch, da_stubs, FrameAwareRadioInterview
     )

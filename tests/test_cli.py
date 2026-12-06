@@ -925,7 +925,7 @@ def test_incomplete_runtime_reports_structured_input_error(
     monkeypatch.setattr(cli, "load_config", lambda root: {})
     monkeypatch.setattr(cli, "ensure_importable", lambda *args, **kwargs: None)
     monkeypatch.chdir(tmp_path)
-    _stub_incomplete_runtime(monkeypatch, with_server=False)
+    _stub_incomplete_runtime(monkeypatch, missing_plugin_manager=True)
     saved_argv = list(sys.argv)
     try:
         assert cli.main(["--json", "start"]) == 1
@@ -934,7 +934,7 @@ def test_incomplete_runtime_reports_structured_input_error(
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["ok"] is False
-    assert "docassemble.base.functions.server" in payload["error"]["message"]
+    assert "docassemble.base.plugin_manager" in payload["error"]["message"]
     assert "Traceback" not in captured.out
     assert "Traceback" not in captured.err
 
@@ -947,7 +947,7 @@ def test_modern_runtime_missing_webapp_reports_structured_input_error(
     monkeypatch.setattr(cli, "load_config", lambda root: {})
     monkeypatch.setattr(cli, "ensure_importable", lambda *args, **kwargs: None)
     monkeypatch.chdir(tmp_path)
-    _stub_incomplete_runtime(monkeypatch, with_server=True, modern=True)
+    _stub_incomplete_runtime(monkeypatch, missing_webapp=True)
     saved_argv = list(sys.argv)
     try:
         assert cli.main(["--json", "start"]) == 1
@@ -992,11 +992,11 @@ def test_broken_runtime_context_reports_structured_compile_error(
     monkeypatch.setattr(cli, "load_config", lambda root: {})
     monkeypatch.setattr(cli, "ensure_importable", lambda *args, **kwargs: None)
     monkeypatch.chdir(tmp_path)
-    # functions has a server but no thread-local state, so bootstrap passes
-    # while catalog compilation fails inside runtime_context's validation.
+    # bootstrap succeeds with the modern hook modules present, while catalog
+    # compilation fails inside runtime_context when thread_context is absent.
     # The interview_cache stub keeps the import reachable; runtime_context
     # raises before get_interview is ever called.
-    _stub_incomplete_runtime(monkeypatch, with_server=True)
+    _stub_incomplete_runtime(monkeypatch, missing_thread_context=True)
     interview_cache = types.ModuleType("docassemble.base.interview_cache")
     interview_cache.get_interview = lambda identity: types.SimpleNamespace(
         questions_list=[]
@@ -1020,7 +1020,7 @@ def test_broken_runtime_context_reports_structured_compile_error(
     payload = json.loads(captured.out)
     assert payload["ok"] is False
     assert payload["error"]["kind"] == "compile"
-    assert "functions.this_thread" in json.dumps(payload["error"])
+    assert "docassemble.base.thread_context" in json.dumps(payload["error"])
     assert "Traceback" not in captured.out
     assert "Traceback" not in captured.err
 

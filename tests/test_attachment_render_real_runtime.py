@@ -1,4 +1,4 @@
-"""Real-runtime attachment-aware DOCX rendering across docassemble 1.9.x and 1.10.x."""
+"""Real-runtime attachment-aware DOCX rendering on docassemble 1.10.x."""
 
 from __future__ import annotations
 

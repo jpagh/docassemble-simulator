@@ -852,25 +852,18 @@ def _checkbox_group_elements(field, submitted):
     return DADict(elements=elements)
 
 
-#: Namespace slots the simulator uses to carry a Python value into an exec'd
-#: interview statement. Interview code sees the namespace as its globals, so a
-#: carrier is briefly visible to it and the value it displaced is restored.
+#: Namespace slot the simulator uses to carry a Python value into an exec'd
+#: interview assignment statement. Interview code sees the namespace as its
+#: globals, so the carrier is briefly visible to it and any value it displaced
+#: is restored afterwards.
 _CARRIER_VALUE = "__dasimulator_value"
-_CARRIER_OBJECT = "__dasimulator_object"
 
 
 def _exec_in_namespace(namespace, source, carrier=_MISSING, value=None):
     """exec ``source`` with the interview namespace as globals.
 
     ``carrier``, when given, is bound to ``value`` for the duration and the
-    value it displaced is restored afterwards. Answers are applied by exec'ing
-    in the namespace rather than by calling methods directly because
-    docassemble resolves the interview from the caller's frame: 1.9's
-    ``get_user_dict()`` scans frames for ``_internal`` and 1.10 reads a context
-    variable. Interview code that resolves interview state (walkup's
-    registry-backed ``ObjectReferenceList``, for example) therefore only works
-    when the caller runs inside the namespace, which is where the server runs
-    it.
+    value it displaced is restored afterwards.
     """
     if carrier is _MISSING:
         __builtins__["exec"](source, namespace)
@@ -1123,9 +1116,7 @@ def _apply_object(namespace, variable, target, datatype, value):
             raise ValueError(f"unknown object choice {key!r} for {variable}")
         else:
             selected = selections[key]
-        _exec_in_namespace(
-            namespace, f"{target} = {_CARRIER_OBJECT}", _CARRIER_OBJECT, selected
-        )
+        _set_namespace_value(namespace, target, selected)
         return
     if not selections:
         _clear_empty_object_group(namespace, target, datatype)
@@ -1199,26 +1190,16 @@ def _apply_object_choice(namespace, variable, target, datatype, value, choices):
     for key, raw in posted:
         states[key] = _object_choice_state(raw)
     _ensure_object_target(namespace, target, datatype)
+    group = eval(target, namespace)
     for key, state in states.items():
         if state is None:
             continue
         selection = choices[key]
         if state:
-            _exec_in_namespace(
-                namespace,
-                f"if {_CARRIER_OBJECT} not in {target}.elements:\n"
-                f"    {target}.append({_CARRIER_OBJECT})",
-                _CARRIER_OBJECT,
-                selection,
-            )
-        else:
-            _exec_in_namespace(
-                namespace,
-                f"if {_CARRIER_OBJECT} in {target}.elements:\n"
-                f"    {target}.remove({_CARRIER_OBJECT})",
-                _CARRIER_OBJECT,
-                selection,
-            )
+            if selection not in group.elements:
+                group.append(selection)
+        elif selection in group.elements:
+            group.remove(selection)
     _mark_object_gathered(namespace, target)
 
 
@@ -1232,7 +1213,7 @@ def _clear_empty_object_group(namespace, variable, datatype):
     it yet.
     """
     _ensure_object_target(namespace, variable, datatype)
-    _exec_in_namespace(namespace, f"{variable}.clear()")
+    eval(variable, namespace).clear()
     _mark_object_gathered(namespace, variable)
 
 

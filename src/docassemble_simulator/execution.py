@@ -1505,8 +1505,6 @@ def _interview_context(interview, namespace):
 
 
 def _assemble(interview, namespace, status):
-    from docassemble_simulator._runtime import status_field
-
     try:
         interview.assemble(namespace, interview_status=status)
     except Exception as error:  # noqa: BLE001 - assembly may raise any interview-authored exception
@@ -1540,17 +1538,16 @@ def _assemble(interview, namespace, status):
     if question is not None and getattr(question, "question_type", None) == "continue":
         return {
             "kind": "continue",
-            "message": status_field(status, "question_text")
-            or "continue screen reached",
+            "message": status.question_text or "continue screen reached",
             "question_name": getattr(question, "name", None),
         }
     if question is not None:
         result = {
             "type": "question",
             "interview": status.current_info.get("yaml_filename"),
-            "question_text": status_field(status, "question_text"),
-            "subquestion_text": status_field(status, "subquestion_text"),
-            "continue_label": status_field(status, "continue_label"),
+            "question_text": status.question_text,
+            "subquestion_text": status.subquestion_text,
+            "continue_label": status.continue_label,
             "sought": status.sought,
             "orig_sought": status.orig_sought,
             "question": question,

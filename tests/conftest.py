@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 import types
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 import pytest
 
@@ -117,6 +118,9 @@ def _stub_ensure_object_exists(saveas, datatype, user_dict, commands=None):
             user_dict.pop("__stub_object", None)
 
 
+_STUB_USER_DICT: ContextVar[dict | None] = ContextVar("_stub_user_dict", default=None)
+
+
 @contextmanager
 def _global_context(globals_dict):
     yield
@@ -124,7 +128,16 @@ def _global_context(globals_dict):
 
 @contextmanager
 def _user_dict_context(user_dict):
-    yield
+    token = _STUB_USER_DICT.set(user_dict)
+    try:
+        yield
+    finally:
+        _STUB_USER_DICT.reset(token)
+
+
+def _stub_get_user_dict():
+    current = _STUB_USER_DICT.get()
+    return {} if current is None else current
 
 
 def _empty_globals():
@@ -142,6 +155,7 @@ def da_stubs(monkeypatch):
     error = types.ModuleType("docassemble.base.error")
 
     functions.this_thread = _StubThisThread()
+    functions.get_user_dict = _stub_get_user_dict
     parse.InterviewStatus = _StubInterviewStatus
     parse.ensure_object_exists = _stub_ensure_object_exists
     thread_context.empty_globals = _empty_globals

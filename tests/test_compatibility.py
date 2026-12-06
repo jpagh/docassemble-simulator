@@ -24,11 +24,11 @@ def _reset_probe_cache():
 
 def _environment() -> compatibility.RuntimeEnvironment:
     return compatibility.RuntimeEnvironment(
-        family="legacy",
+        family="modern",
         interpreter="/usr/bin/python3",
         versions={
-            "docassemble-base": "1.9.13",
-            "docassemble-webapp": "1.9.13",
+            "docassemble-base": "1.10.18",
+            "docassemble-webapp": "1.10.18",
             "docassemble-assemblyline": "4.8.0",
             "docassemble-altoolbox": "0.19.0",
         },
@@ -67,11 +67,11 @@ def test_memoized_probe_failure_is_typed_and_actionable(monkeypatch):
         compatibility.require_assemblyline_compatibility()
 
     message = str(caught.value)
-    assert "1.9.13" in message and "4.8.0" in message
+    assert "1.10.18" in message and "4.8.0" in message
     assert "alMonthLabel" in message
     details = caught.value.details
-    assert details["runtime_family"] == "legacy (docassemble 1.9.x)"
-    assert details["docassemble_base"] == "1.9.13"
+    assert details["runtime_family"] == "modern (docassemble 1.10.x)"
+    assert details["docassemble_base"] == "1.10.18"
     assert details["docassemble_assemblyline"] == "4.8.0"
     assert details["failing_capability"] == compatibility.PROBE_CAPABILITY
     assert "docassemble-assemblyline" in details["recovery"]
@@ -111,10 +111,35 @@ def test_compatibility_report_names_matrix_and_probe(monkeypatch):
 
     report = compatibility.compatibility_report()
 
-    assert report["runtime_family"] == "legacy (docassemble 1.9.x)"
+    assert report["runtime_family"] == "modern (docassemble 1.10.x)"
     assert report["assemblyline_installed"] is True
     assert report["probe"]["capability"] == compatibility.PROBE_CAPABILITY
     assert list(compatibility.SUPPORTED_MATRIX) == report["tested_matrix"]
+
+
+def test_runtime_family_classifies_modern_unsupported_and_unknown(monkeypatch):
+    monkeypatch.setattr(compatibility, "_module_available", lambda name: False)
+    assert compatibility.runtime_family() == "unknown"
+    assert (
+        compatibility.RuntimeEnvironment("unknown", sys.executable).as_details()[
+            "runtime_family"
+        ]
+        == "unknown (docassemble runtime not importable)"
+    )
+
+    monkeypatch.setattr(
+        compatibility,
+        "_module_available",
+        lambda name: name == "docassemble.base",
+    )
+    assert compatibility.runtime_family() == "unsupported"
+    unsupported_label = compatibility.RuntimeEnvironment(
+        "unsupported", sys.executable
+    ).as_details()["runtime_family"]
+    assert "1.10.18+" in unsupported_label and "26.12.0" in unsupported_label
+
+    monkeypatch.setattr(compatibility, "_module_available", lambda name: True)
+    assert compatibility.runtime_family() == "modern"
 
 
 def test_check_json_reports_runtime_compatibility_without_traceback(

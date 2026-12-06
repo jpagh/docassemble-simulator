@@ -36,118 +36,72 @@ def install_modules(monkeypatch, modules, absent=()):
         monkeypatch.delitem(sys.modules, name, raising=False)
 
 
-def stub_legacy_server_modules(monkeypatch, *, server=None, daconfig=None):
-    """Install stub runtime modules exposing a legacy ``functions.server``."""
+def stub_incomplete_runtime(
+    monkeypatch,
+    *,
+    missing_plugin_manager=False,
+    missing_webapp=False,
+    missing_thread_context=False,
+):
+    """Install a modern stub runtime missing selected required modules."""
     da, base = docassemble_package()
     functions = types.ModuleType("docassemble.base.functions")
-    functions.server = types.SimpleNamespace() if server is None else server
-    config = types.ModuleType("docassemble.base.config")
-    config.daconfig = {} if daconfig is None else daconfig
-    util = types.ModuleType("docassemble.base.util")
-    util.Individual = type("Individual", (), {})
-    da.base = base
-    base.functions = functions
-    base.config = config
-    base.util = util
-    install_modules(
-        monkeypatch,
-        {
-            "docassemble": da,
-            "docassemble.base": base,
-            "docassemble.base.functions": functions,
-            "docassemble.base.config": config,
-            "docassemble.base.util": util,
-        },
-    )
-    return functions, config
-
-
-def legacy_functions(thread=None, daconfig=None, omit=()):
-    """A recording legacy ``functions`` double with thread-local semantics."""
-    thread = thread if thread is not None else types.SimpleNamespace()
-    calls = {"restored": []}
-    functions = types.SimpleNamespace(
-        server=types.SimpleNamespace(),
-        this_thread=thread,
-    )
-    functions.populate_this_thread_defaults = lambda: setattr(thread, "populated", True)
-    functions.backup_thread_variables = lambda: setattr(thread, "backed_up", True)
-
-    def restore_thread_variables(saved):
-        calls["restored"].append(dict(saved))
-        vars(thread).clear()
-        vars(thread).update(saved)
-
-    functions.restore_thread_variables = restore_thread_variables
-    for name in omit:
-        delattr(functions, name)
-    functions.calls = calls
-    functions.seed_daconfig = dict(daconfig or {})
-    return functions
-
-
-def install_legacy_modules(monkeypatch, functions):
-    """Expose a legacy-only stub runtime through ``sys.modules``."""
-    da, base = docassemble_package()
-    module = types.ModuleType("docassemble.base.functions")
-    for name in (
-        "server",
-        "this_thread",
-        "populate_this_thread_defaults",
-        "backup_thread_variables",
-        "restore_thread_variables",
-    ):
-        if hasattr(functions, name):
-            setattr(module, name, getattr(functions, name))
-    config = types.ModuleType("docassemble.base.config")
-    config.daconfig = functions.seed_daconfig
-    da.base = base
-    base.functions = module
-    base.config = config
-    install_modules(
-        monkeypatch,
-        {
-            "docassemble": da,
-            "docassemble.base": base,
-            "docassemble.base.functions": module,
-            "docassemble.base.config": config,
-        },
-    )
-    return config
-
-
-def stub_incomplete_runtime(monkeypatch, *, with_server, modern=False):
-    """Install a stub runtime missing webapp hooks or the legacy server."""
-    da, base = docassemble_package()
-    functions = types.ModuleType("docassemble.base.functions")
-    if with_server:
-        functions.server = types.SimpleNamespace()
     config = types.ModuleType("docassemble.base.config")
     config.daconfig = {}
     util = types.ModuleType("docassemble.base.util")
     util.Individual = type("Individual", (), {})
+    util.background_action = None
+    background = types.ModuleType("docassemble.base.background")
+    background.bg_action = None
+    pm_module = types.ModuleType("docassemble.base.plugin_manager")
+    pm_module.pm = types.SimpleNamespace(get_plugin=lambda name: object())
     webapp = types.ModuleType("docassemble.webapp")
     webapp.__path__ = []
     modules = {
         "docassemble": da,
         "docassemble.base": base,
+        "docassemble.base.background": background,
         "docassemble.base.functions": functions,
         "docassemble.base.config": config,
         "docassemble.base.util": util,
         "docassemble.webapp": webapp,
     }
-    if modern:
-        pm_module = types.ModuleType("docassemble.base.plugin_manager")
-        pm_module.pm = types.SimpleNamespace(get_plugin=lambda name: object())
+    absent: list[str] = []
+    if missing_plugin_manager:
+        absent.append("docassemble.base.plugin_manager")
+    else:
         modules["docassemble.base.plugin_manager"] = pm_module
-    absent = (
-        *(("docassemble.base.plugin_manager",) if not modern else ()),
-        "docassemble.webapp.main",
-        "docassemble.webapp.main.hooks",
-        "docassemble.webapp.interview",
-        "docassemble.webapp.interview.hooks",
-    )
-    install_modules(monkeypatch, modules, absent=absent)
+    if missing_webapp:
+        absent.extend(
+            (
+                "docassemble.webapp.main",
+                "docassemble.webapp.main.hooks",
+                "docassemble.webapp.interview",
+                "docassemble.webapp.interview.hooks",
+            )
+        )
+    else:
+        webapp_main = types.ModuleType("docassemble.webapp.main")
+        webapp_main.__path__ = []
+        main_hooks = types.ModuleType("docassemble.webapp.main.hooks")
+        webapp_main.hooks = main_hooks
+        webapp_interview = types.ModuleType("docassemble.webapp.interview")
+        webapp_interview.__path__ = []
+        interview_hooks = types.ModuleType("docassemble.webapp.interview.hooks")
+        webapp_interview.hooks = interview_hooks
+        webapp.main = webapp_main
+        webapp.interview = webapp_interview
+        modules.update(
+            {
+                "docassemble.webapp.main": webapp_main,
+                "docassemble.webapp.main.hooks": main_hooks,
+                "docassemble.webapp.interview": webapp_interview,
+                "docassemble.webapp.interview.hooks": interview_hooks,
+            }
+        )
+    if missing_thread_context:
+        absent.append("docassemble.base.thread_context")
+    install_modules(monkeypatch, modules, absent=tuple(absent))
     return functions
 
 
@@ -171,11 +125,12 @@ def blocked_docassemble_imports(monkeypatch):
         sys.meta_path.remove(blocker)
 
 
-def stub_legacy_without_background(monkeypatch, *, this_thread=None):
-    """Legacy stub with thread state but no modern background module."""
+def stub_background_modules(monkeypatch, *, this_thread=None):
+    """Install modern stub modules for foreground background-action tests."""
     da, base = docassemble_package()
+    background = types.ModuleType("docassemble.base.background")
+    background.bg_action = None
     functions = types.ModuleType("docassemble.base.functions")
-    functions.server = types.SimpleNamespace()
     interview = types.SimpleNamespace(
         askfor=lambda *args, **kwargs: {
             "question": types.SimpleNamespace(
@@ -186,13 +141,11 @@ def stub_legacy_without_background(monkeypatch, *, this_thread=None):
     functions.this_thread = (
         this_thread
         if this_thread is not None
-        else (
-            types.SimpleNamespace(
-                current_dict={},
-                current_info={},
-                interview_status=object(),
-                interview=interview,
-            )
+        else types.SimpleNamespace(
+            current_dict={},
+            current_info={},
+            interview_status=object(),
+            interview=interview,
         )
     )
     config = types.ModuleType("docassemble.base.config")
@@ -200,18 +153,19 @@ def stub_legacy_without_background(monkeypatch, *, this_thread=None):
     util = types.ModuleType("docassemble.base.util")
     util.Individual = type("Individual", (), {})
     util.background_action = None
+    base.background = background
+    base.functions = functions
+    base.config = config
+    base.util = util
     install_modules(
         monkeypatch,
         {
             "docassemble": da,
             "docassemble.base": base,
+            "docassemble.base.background": background,
             "docassemble.base.functions": functions,
             "docassemble.base.config": config,
             "docassemble.base.util": util,
         },
-        absent=(
-            "docassemble.base.background",
-            "docassemble.base.plugin_manager",
-        ),
     )
-    return functions, util
+    return background, functions, util

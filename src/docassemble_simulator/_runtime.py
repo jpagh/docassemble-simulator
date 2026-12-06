@@ -141,75 +141,10 @@ def _ensure_runtime_present() -> None:
             raise
         raise RuntimeCompatibilityError(
             "No docassemble runtime is installed in the target package "
-            f"interpreter ({sys.executable}). Install docassemble 1.9.x or "
-            "1.10+ into that interpreter; the simulator does not substitute "
+            f"interpreter ({sys.executable}). Install docassemble 1.10.18+ "
+            "into that interpreter; the simulator does not substitute "
             "another Python environment."
         ) from missing
-
-
-class _ModernContextAdapter:
-    def __init__(self, context):
-        self.context = context
-
-    @contextmanager
-    def activate(self, namespace=None):
-        with self.context.global_context(self.context.empty_globals()):
-            if namespace is None:
-                yield
-            else:
-                with self.context.user_dict_context(namespace):
-                    yield
-
-
-class _LegacyContextAdapter:
-    def __init__(self, functions, config_loader=None):
-        self.functions = functions
-        self.config_loader = config_loader
-        for name in (
-            "server",
-            "this_thread",
-            "populate_this_thread_defaults",
-            "backup_thread_variables",
-            "restore_thread_variables",
-        ):
-            if not hasattr(functions, name):
-                raise RuntimeCompatibilityError(
-                    f"Unsupported legacy docassemble runtime: missing functions.{name}. "
-                    "Use a complete supported runtime in the target package interpreter."
-                )
-
-    @contextmanager
-    def activate(self, namespace=None):
-        functions = self.functions
-        thread = functions.this_thread
-        previous = dict(vars(thread))
-        unset = object()
-        previous_daconfig = getattr(functions.server, "daconfig", unset)
-        try:
-            # The native backup helper mutates misc and evaluation state. Never
-            # let it operate on the surrounding callback's objects.
-            vars(thread).clear()
-            functions.populate_this_thread_defaults()
-            functions.backup_thread_variables()
-            if namespace is not None:
-                thread.current_dict = namespace
-                thread.internal = namespace.get("_internal", {})
-            if self.config_loader is not None:
-                # Mirror the modern hook's per-read freshness: server config
-                # is re-published on every operation entry, not snapshotted
-                # once at installation.
-                functions.server.daconfig = self.config_loader()
-            yield
-        finally:
-            vars(thread).clear()
-            functions.restore_thread_variables(previous)
-            # Nested operations with different roots/configurations must not
-            # leak their server config outward (spec: restore prior state in a
-            # finally path; ADR-0007). A first activation with no prior value
-            # keeps the freshly published config, matching install-time
-            # binding.
-            if previous_daconfig is not unset:
-                functions.server.daconfig = previous_daconfig
 
 
 @contextmanager
@@ -220,35 +155,19 @@ def runtime_context(namespace=None):
     try:
         context = importlib.import_module("docassemble.base.thread_context")
     except ModuleNotFoundError as missing:
-        if not _is_missing_module(missing, "docassemble.base.thread_context"):
-            # A dependency *inside* an installed modern context implementation
-            # broke; surface it unchanged rather than misreporting a legacy
-            # runtime. _ensure_runtime_present() distinguishes no-runtime.
-            _ensure_runtime_present()
-            raise
-        # Either a legacy runtime (no thread_context module) or no
-        # runtime at all; the presence check reports the latter.
-        functions = _import_legacy_runtime_modules()
-
-        adapter = _LegacyContextAdapter(
-            functions, _SimulatorRuntimeBindings().get_configuration
-        )
-    else:
-        adapter = _ModernContextAdapter(context)
-    with adapter.activate(namespace):
-        yield
-
-
-def status_field(status, field_name):
-    """Read the stable outcome vocabulary from either native status shape."""
-    legacy_names = {
-        "question_text": "questionText",
-        "subquestion_text": "subquestionText",
-        "continue_label": "continueLabel",
-    }
-    if hasattr(status, field_name):
-        return getattr(status, field_name)
-    return getattr(status, legacy_names.get(field_name, field_name))
+        _ensure_runtime_present()
+        raise _incomplete_runtime_error(
+            _missing_or_raise(missing, "docassemble.base.thread_context")
+        ) from missing
+    for name in ("global_context", "empty_globals", "user_dict_context"):
+        if not hasattr(context, name):
+            raise _incomplete_runtime_error(f"docassemble.base.thread_context.{name}")
+    with context.global_context(context.empty_globals()):
+        if namespace is None:
+            yield
+        else:
+            with context.user_dict_context(namespace):
+                yield
 
 
 class PDFConversionUnavailable(RuntimeError):
@@ -1065,22 +984,6 @@ def _authored_file_path(
     return candidate if candidate.is_file() else None
 
 
-def _legacy_lookup_options(options: dict | None) -> dict:
-    """Fold 1.9's underscored lookup kwargs onto the canonical names.
-
-    The canonical ``question``/``package`` keys win when both styles are
-    present; unknown keys are preserved for the caller to swallow or forward.
-    """
-    normalized = dict(options or {})
-    for canonical, legacy in (("question", "_question"), ("package", "_package")):
-        if canonical not in normalized:
-            if legacy in normalized:
-                normalized[canonical] = normalized.pop(legacy)
-        else:
-            normalized.pop(legacy, None)
-    return normalized
-
-
 class _SimulatorRuntimeBindings:
     """Shared simulator behavior behind the docassemble runtime adapters."""
 
@@ -1186,7 +1089,7 @@ class _SimulatorRuntimeBindings:
     def url_finder(self, file_reference, kwargs=None):
         from docassemble_simulator._artifacts import active_file_registry
 
-        options = _legacy_lookup_options(kwargs)
+        options = kwargs or {}
         question = options.get("question")
         package = options.get("package")
         registry = active_file_registry()
@@ -1224,23 +1127,9 @@ def _incomplete_runtime_error(missing: str) -> RuntimeCompatibilityError:
     """Actionable error for an installed but incomplete runtime."""
     return RuntimeCompatibilityError(
         f"Unsupported or incomplete docassemble runtime: missing {missing}. "
-        "Use the target package interpreter containing docassemble 1.9.x "
-        "or 1.10+."
+        "Use the target package interpreter containing docassemble 1.10.18+ "
+        "(docassemble 1.9.x was last supported in 26.12.0)."
     )
-
-
-def _import_legacy_runtime_modules():
-    """Import required legacy modules, converting failures to actionable errors."""
-    _ensure_runtime_present()
-    try:
-        from docassemble.base import functions
-    except ImportError as error:
-        raise _incomplete_runtime_error(
-            _missing_or_raise(
-                error, "docassemble", "docassemble.base", "docassemble.base.functions"
-            )
-        ) from error
-    return functions
 
 
 def _install_relationship_methods() -> None:
@@ -1429,162 +1318,17 @@ def _register_pluggy_runtime_bindings(bindings: _SimulatorRuntimeBindings) -> No
         pm.register(MinimalHooks(), name="dasimulator.minimal")
 
 
-_LEGACY_DEFAULT_FIELDS = (
-    ("get_ext_and_mimetype", "get_ext_and_mimetype", False),
-    ("get_default_voice", "get_default_voice", False),
-    ("get_default_dialect", "get_default_dialect", False),
-    ("get_default_language", "get_default_language", False),
-    ("get_default_locale", "get_default_locale", False),
-    ("get_default_timezone", "get_default_timezone", False),
-    ("get_default_country", "get_default_country", False),
-    ("default_voice", "get_default_voice", True),
-    ("default_dialect", "get_default_dialect", True),
-    ("default_language", "get_default_language", True),
-    ("default_locale", "get_default_locale", True),
-    ("default_timezone", "get_default_timezone", True),
-    ("default_country", "get_default_country", True),
-    ("hostname", "get_hostname", True),
-    ("debug", "get_debug_status", True),
-    ("debug_status", "get_debug_status", True),
-    ("main_page_parts", "get_main_page_parts", True),
-    ("button_class_prefix", "get_button_class_prefix", True),
-)
-
-
-def _ignore_legacy_server_update(**kwargs):
-    """Keep simulator server bindings when a webapp module imports on 1.9.x.
-
-    Installed packages (for example AssemblyLine's interview list endpoint)
-    may import ``docassemble.webapp.server`` / ``backend`` on legacy runtimes
-    during preload or interview execution. Those modules call
-    ``docassemble.base.functions.update_server(...)`` at import time to attach
-    Flask/SQLAlchemy handlers, which would overwrite the simulator's local
-    server bindings and fail outside a Flask application context.
-    """
-    logger.debug(
-        "ignoring legacy update_server(...) after simulator binding: %s",
-        sorted(kwargs),
-    )
-
-
-_ignore_legacy_server_update._dasimulator_server_guard = True
-
-
-def _register_legacy_runtime_bindings(bindings: _SimulatorRuntimeBindings) -> None:
-    """Install simulator bindings on docassemble 1.9's server object."""
-    from docassemble.base import functions
-
-    if not hasattr(functions, "server"):
-        raise _incomplete_runtime_error("docassemble.base.functions.server")
-    server = functions.server
-    if not isinstance(getattr(server, "server_redis", None), FakeRedis):
-        server.server_redis = FakeRedis()
-    if not isinstance(getattr(server, "server_redis_user", None), FakeRedis):
-        server.server_redis_user = FakeRedis()
-    # Freshness contract: the snapshot values below (call=*) are install-time
-    # copies of simulator constants, so they cannot drift from the modern
-    # hook values; only `daconfig` is workspace-dependent, so it alone is
-    # re-published on every operation entry (_LegacyContextAdapter).
-    for attribute, getter, snapshot in _LEGACY_DEFAULT_FIELDS:
-        bound = getattr(bindings, getter)
-        setattr(server, attribute, bound() if snapshot else bound)
-    # 1.9's markdown filter reads these directly from the legacy server;
-    # modern runtimes obtain the equivalent values through their webapp setup.
-    server.default_table_class = '"table table-striped"'
-    server.default_thead_class = None
-    server.daconfig = bindings.get_configuration()
-
-    def file_finder(
-        file_reference,
-        question=None,
-        folder=None,
-        package=None,
-        filename=None,
-        return_nonexistent=False,
-        uids=None,
-        **kwargs,
-    ):
-        options = _legacy_lookup_options(
-            {
-                key: value
-                for key, value in (("question", question), ("package", package))
-                if value is not None
-            }
-            | kwargs
-        )
-        return bindings.file_finder(
-            file_reference,
-            question=options.get("question"),
-            folder=folder,
-            package=options.get("package"),
-            filename=filename,
-            return_nonexistent=return_nonexistent,
-            uids=uids,
-        )
-
-    def file_number_finder(file_number, filename=None, uids=None, privileged=False):
-        return bindings.file_number_finder(
-            file_number,
-            filename=filename,
-            uids=uids,
-            privileged=privileged,
-        )
-
-    def url_finder(file_reference, options=None, **kwargs):
-        return bindings.url_finder(
-            file_reference, _legacy_lookup_options({**(options or {}), **kwargs})
-        )
-
-    server.file_finder = file_finder
-    server.file_number_finder = file_number_finder
-    server.url_finder = url_finder
-    server.save_numbered_file = bindings.save_numbered_file
-    # 1.9's DAFile.initialize() allocates the next number through the server
-    # and materializes the path through SavedFile. The simulator registry
-    # backs both seams, so generated zip/docx files become ordinary local
-    # artifacts without a server database or remote file store.
-    server.get_new_file_number = bindings.get_new_file_number
-    server.SavedFile = bindings.get_saved_file_class()
-    server.secure_filename = bindings.secure_filename
-    server.secure_filename_unicode_ok = bindings.secure_filename_unicode_ok
-    server.secure_filename_spaces_ok = bindings.secure_filename_spaces_ok
-    # 1.9 dispatches background_action() through server.bg_action; point that
-    # seam at the shared foreground fallback (ADR-0003, no Celery emulation).
-    server.bg_action = _foreground_background_action
-    # Prevent subsequent imports of docassemble.webapp.backend/server (for
-    # example during package preloading) from replacing simulator server
-    # bindings with Flask/SQLAlchemy callbacks.
-    if hasattr(functions, "update_server") and not getattr(
-        functions.update_server, "_dasimulator_server_guard", False
-    ):
-        functions.update_server = _ignore_legacy_server_update
-
-
-def _modern_hooks_available() -> bool:
-    """Whether the installed runtime exposes the 1.10 pluggy hook API."""
+def register_hooks() -> None:
+    """Install simulator hooks through the docassemble 1.10 pluggy interface."""
+    _ensure_runtime_present()
     try:
         from docassemble.base.plugin_manager import pm  # noqa: F401
-    except ModuleNotFoundError as error:
-        if not _is_missing_module(error, "docassemble.base.plugin_manager"):
-            _ensure_runtime_present()
-            raise
-        return False
-    return True
-
-
-def register_hooks() -> None:
-    """Install simulator hooks through either supported docassemble interface."""
-    bindings = _SimulatorRuntimeBindings()
-    if not _modern_hooks_available():
-        # Either a legacy runtime (no plugin manager) or no runtime at all.
-        # Validate required legacy modules before mutating shared state so
-        # incomplete runtimes raise actionable errors, not raw imports.
-        _import_legacy_runtime_modules()
-        _install_relationship_methods()
-        _register_legacy_runtime_bindings(bindings)
-    else:
-        _install_relationship_methods()
-        _register_pluggy_runtime_bindings(bindings)
+    except ImportError as error:
+        raise _incomplete_runtime_error(
+            _missing_or_raise(error, "docassemble.base.plugin_manager")
+        ) from error
+    _install_relationship_methods()
+    _register_pluggy_runtime_bindings(_SimulatorRuntimeBindings())
 
 
 _STUBBED = False
@@ -1797,84 +1541,36 @@ def _unfinished_background_action_message(action, result):
     )
 
 
-def _patch_background_dispatch(functions, util) -> None:
-    """Point every functions-level dispatch seam at the foreground fallback."""
-    functions.bg_action = _foreground_background_action
-    functions.background_action = lambda *args, **kwargs: _foreground_background_action(
-        *args, **kwargs
-    )
-    # functions.background_action delegates through its module-global bg_action;
-    # util re-exports the function object.
-    util.background_action = functions.background_action
-    server = getattr(functions, "server", None)
-    if server is not None:
-        server.bg_action = _foreground_background_action
-
-
-def _patch_legacy_background_seam(functions) -> None:
-    """Point 1.9 background dispatch at the foreground fallback."""
-    try:
-        from docassemble.base import util as legacy_util
-    except ImportError as error:
-        if not _is_missing_module(
-            error, "docassemble", "docassemble.base", "docassemble.base.util"
-        ):
-            raise
-        return
-    _patch_background_dispatch(functions, legacy_util)
-
-
-def _legacy_functions_or_none():
-    """Return the legacy functions module, or None when unavailable."""
-    try:
-        from docassemble.base import functions as legacy_functions
-    except ImportError as error:
-        if not _is_missing_module(
-            error, "docassemble", "docassemble.base", "docassemble.base.functions"
-        ):
-            raise
-        return None
-    if getattr(legacy_functions, "server", None) is None:
-        return None
-    return legacy_functions
-
-
 def _install_background_action_fallback(mode: str | None = None) -> None:
     """Replace Celery dispatch with a foreground task, unless explicitly disabled."""
     _set_background_action_mode(mode)
     try:
-        from docassemble.base import background, functions, util
+        import docassemble.base.background as da_background
+        import docassemble.base.functions as da_functions
+        import docassemble.base.util as da_util
     except ImportError as error:
-        if _is_missing_module(
-            error,
-            "docassemble",
-            "docassemble.base",
-            "docassemble.base.background",
-        ):
-            # No modern background module: fall back to the 1.9 server seam.
-            legacy_functions = _legacy_functions_or_none()
-            if legacy_functions is None:
-                return
-            _patch_legacy_background_seam(legacy_functions)
-            return
-        # functions/util absent is an incomplete runtime, not a legacy
-        # signal; a broken dep inside the modern modules must surface.
         raise _incomplete_runtime_error(
             _missing_or_raise(
-                error, "docassemble.base.functions", "docassemble.base.util"
+                error,
+                "docassemble",
+                "docassemble.base",
+                "docassemble.base.background",
+                "docassemble.base.functions",
+                "docassemble.base.util",
             )
         ) from error
-    if getattr(functions, "bg_action", None) is _foreground_background_action:
-        # Process-level install already patched the modern modules, but a
-        # legacy server object may have been replaced since (notably in
-        # tests); re-assert the per-object legacy seam when present.
-        if getattr(functions, "server", None) is not None:
-            functions.server.bg_action = _foreground_background_action
+    if getattr(da_functions, "bg_action", None) is _foreground_background_action:
         return
-    _patch_background_dispatch(functions, util)
+    da_functions.bg_action = _foreground_background_action
+    da_functions.background_action = lambda *args, **kwargs: (
+        _foreground_background_action(*args, **kwargs)
+    )
+    # functions.background_action delegates through its module-global bg_action;
+    # util re-exports the function object.
+    da_util.background_action = da_functions.background_action
     # background.bg_action is useful for runtimes that call the lower-level
     # seam directly.
-    background.bg_action = _foreground_background_action
+    da_background.bg_action = _foreground_background_action
 
 
 def apply_session_stubs(*, stub_define_defined: bool = False) -> None:

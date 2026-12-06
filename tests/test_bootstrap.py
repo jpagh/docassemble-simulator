@@ -8,22 +8,13 @@ from stub_runtime import (
     docassemble_package as _docassemble_package,
 )
 from stub_runtime import (
-    install_legacy_modules as _install_legacy_modules,
-)
-from stub_runtime import (
     install_modules as _install_modules,
-)
-from stub_runtime import (
-    legacy_functions as _legacy_functions,
 )
 from stub_runtime import (
     purge_docassemble_modules,
 )
 from stub_runtime import (
-    stub_legacy_server_modules as _stub_legacy_server_modules,
-)
-from stub_runtime import (
-    stub_legacy_without_background as _stub_legacy_without_background,
+    stub_background_modules as _stub_background_modules,
 )
 
 from docassemble_simulator._artifacts import (
@@ -36,7 +27,6 @@ from docassemble_simulator._runtime import (
     _SimulatorSavedFile,
     _without_pdf_conversion,
     install_attachment_filename_fallback,
-    register_hooks,
 )
 from docassemble_simulator.config import deep_merge
 
@@ -53,130 +43,53 @@ def _install_bare_docassemble(monkeypatch):
 
 
 class TestRuntimeBindings:
-    def test_legacy_runtime_installs_file_metadata_on_existing_server(
-        self, monkeypatch
-    ):
-        original_server = types.SimpleNamespace()
-        functions, _ = _stub_legacy_server_modules(monkeypatch, server=original_server)
-
-        register_hooks()
-
-        assert functions.server is original_server
-        assert original_server.get_ext_and_mimetype("pleading.docx") == (
-            "docx",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        )
-
-    def test_legacy_runtime_normalizes_server_keywords_and_defaults(
+    def test_bindings_expose_file_metadata_defaults_and_workspace_lookup(
         self, monkeypatch, tmp_path
     ):
         from docassemble_simulator import _runtime as runtime_module
 
-        functions, _ = _stub_legacy_server_modules(
+        da, base = _docassemble_package()
+        config = types.ModuleType("docassemble.base.config")
+        config.daconfig = {
+            "jinja data": {"category": "Family"},
+            "timezone": "America/New_York",
+        }
+        base.config = config
+        _install_modules(
             monkeypatch,
-            daconfig={
-                "jinja data": {"category": "Family"},
-                "timezone": "America/New_York",
+            {
+                "docassemble": da,
+                "docassemble.base": base,
+                "docassemble.base.config": config,
             },
         )
-
-        seen = {}
-        authored = tmp_path / "authored-file"
-
-        def fake_authored_file_path(reference, **kwargs):
-            seen.update(reference=reference, **kwargs)
-            return authored
-
-        monkeypatch.setattr(
-            runtime_module, "_authored_file_path", fake_authored_file_path
-        )
-        register_hooks()
-        server = functions.server
-
-        assert server.get_default_voice() == ""
-        assert server.get_default_dialect() == ""
-        assert server.get_default_language() == "en"
-        assert server.get_default_locale() == "en_US"
-        assert server.get_default_timezone() == "America/New_York"
-        assert server.get_default_country() == "US"
-        assert server.default_voice == ""
-        assert server.default_dialect == ""
-        assert server.default_language == "en"
-        assert server.default_locale == "en_US"
-        assert server.default_timezone == "America/New_York"
-        assert server.default_country == "US"
-        assert server.hostname == "localhost"
-        assert server.debug is True
-        assert server.debug_status is True
-        assert server.main_page_parts == {}
-        assert server.button_class_prefix == "btn"
-        assert server.daconfig["jinja data"] == {"category": "Family"}
-
-        assert server.file_finder(
-            "template.docx",
-            _question="question",
-            _package="docassemble.package",
-            folder="templates",
-            ignored=True,
-        )["path"] == str(authored)
-        assert seen == {
-            "reference": "template.docx",
-            "question": "question",
-            "folder": "templates",
-            "package": "docassemble.package",
-        }
-
-        register_hooks()
-        assert server.file_finder("template.docx", _package="docassemble.package")[
-            "path"
-        ] == str(authored)
-
-    def test_legacy_url_finder_normalizes_option_styles(self, monkeypatch, tmp_path):
-        from docassemble_simulator import _runtime as runtime_module
-
-        functions, _ = _stub_legacy_server_modules(monkeypatch)
         authored = tmp_path / "docassemble" / "pkg" / "data" / "static"
         authored.mkdir(parents=True)
         (authored / "template.docx").write_bytes(b"docx")
-        with runtime_module.SimulatorRuntime().activate(tmp_path):
-            runtime_module.register_hooks()
-            server = functions.server
-            via_options = server.url_finder(
-                "template.docx", {"_package": "docassemble.pkg"}
-            )
-            via_kwargs = server.url_finder("template.docx", _package="docassemble.pkg")
-        assert via_options == via_kwargs
-        assert via_options.startswith("file://")
 
-    def test_legacy_update_server_cannot_clobber_simulator_bindings(self, monkeypatch):
-        """Importing webapp.backend on 1.9.x must not overwrite simulator server seams."""
-        functions, _ = _stub_legacy_server_modules(monkeypatch)
-
-        def real_update_server(**kwargs):
-            for key, value in kwargs.items():
-                setattr(functions.server, key, value)
-
-        functions.update_server = real_update_server
-
-        register_hooks()
-        expected_save = functions.server.save_numbered_file
-        expected_finder = functions.server.file_finder
-        expected_bg = functions.server.bg_action
-
-        def flask_save_numbered_file(*args, **kwargs):
-            raise RuntimeError("Working outside of application context.")
-
-        functions.update_server(
-            save_numbered_file=flask_save_numbered_file,
-            file_finder=flask_save_numbered_file,
-            bg_action=flask_save_numbered_file,
-            write_record=flask_save_numbered_file,
+        bindings = runtime_module._SimulatorRuntimeBindings()
+        assert bindings.get_ext_and_mimetype("pleading.docx") == (
+            "docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
+        assert bindings.get_default_voice() == ""
+        assert bindings.get_default_dialect() == ""
+        assert bindings.get_default_language() == "en"
+        assert bindings.get_default_locale() == "en_US"
+        assert bindings.get_default_timezone() == "America/New_York"
+        assert bindings.get_default_country() == "US"
+        assert bindings.get_hostname() == "localhost"
+        assert bindings.get_debug_status() is True
+        assert bindings.get_main_page_parts() == {}
+        assert bindings.get_button_class_prefix() == "btn"
+        assert bindings.get_configuration()["jinja data"] == {"category": "Family"}
 
-        assert functions.server.save_numbered_file is expected_save
-        assert functions.server.file_finder is expected_finder
-        assert functions.server.bg_action is expected_bg
-        assert not hasattr(functions.server, "write_record")
+        with runtime_module.SimulatorRuntime().activate(tmp_path):
+            found = bindings.file_finder("template.docx", package="docassemble.pkg")
+            assert found is not None
+            assert found["path"] == str(authored / "template.docx")
+            url = bindings.url_finder("template.docx", {"package": "docassemble.pkg"})
+            assert url is not None and url.startswith("file://")
 
 
 class TestDiagnosticLogging:
@@ -248,173 +161,76 @@ class TestDiagnosticLogging:
         ]
 
 
-class TestStatusField:
-    def test_modern_shape_passes_through(self):
-        from docassemble_simulator._runtime import status_field
-
-        status = types.SimpleNamespace(
-            question_text="Q?", subquestion_text="sub", continue_label="Go"
-        )
-        assert status_field(status, "question_text") == "Q?"
-        assert status_field(status, "subquestion_text") == "sub"
-        assert status_field(status, "continue_label") == "Go"
-
-    def test_legacy_shape_maps_camel_case(self):
-        from docassemble_simulator._runtime import status_field
-
-        status = types.SimpleNamespace(
-            questionText="Q?", subquestionText="sub", continueLabel="Go"
-        )
-        assert status_field(status, "question_text") == "Q?"
-        assert status_field(status, "subquestion_text") == "sub"
-        assert status_field(status, "continue_label") == "Go"
-
-    def test_unknown_field_raises_attribute_error(self):
-        from docassemble_simulator._runtime import status_field
-
-        with pytest.raises(AttributeError):
-            status_field(types.SimpleNamespace(), "question_text")
-
-
-class TestLegacyContext:
-    def test_installs_namespace_and_restores_previous_state(self, monkeypatch):
-        from docassemble_simulator._runtime import runtime_context
-
-        thread = types.SimpleNamespace(preexisting="keep")
-        functions = _legacy_functions(thread=thread)
-        _install_legacy_modules(monkeypatch, functions)
-        namespace = {"_internal": {"marker": True}, "user_var": 1}
-
-        with runtime_context(namespace):
-            assert functions.this_thread.current_dict is namespace
-            assert functions.this_thread.internal == {"marker": True}
-            assert functions.this_thread.populated is True
-            assert functions.this_thread.backed_up is True
-
-        assert vars(thread) == {"preexisting": "keep"}
-        assert functions.calls["restored"] == [{"preexisting": "keep"}]
-
-    def test_exception_still_restores_previous_state(self, monkeypatch):
-        from docassemble_simulator._runtime import runtime_context
-
-        thread = types.SimpleNamespace(preexisting="keep")
-        functions = _legacy_functions(thread=thread)
-        _install_legacy_modules(monkeypatch, functions)
-
-        with (
-            pytest.raises(RuntimeError, match="boom"),
-            runtime_context({"user_var": 1}),
-        ):
-            raise RuntimeError("boom")
-
-        assert vars(thread) == {"preexisting": "keep"}
-        assert functions.calls["restored"] == [{"preexisting": "keep"}]
-
-    def test_nested_contexts_restore_outer_state(self, monkeypatch):
-        from docassemble_simulator._runtime import runtime_context
-
-        functions = _legacy_functions()
-        _install_legacy_modules(monkeypatch, functions)
-        outer = {"user_var": "outer"}
-        inner = {"user_var": "inner"}
-
-        with runtime_context(outer):
-            with runtime_context(inner):
-                assert functions.this_thread.current_dict is inner
-            assert functions.this_thread.current_dict is outer
-
-    def test_context_entry_refreshes_server_config(self, monkeypatch):
-        from docassemble_simulator._runtime import runtime_context
-
-        functions = _legacy_functions(daconfig={"timezone": "America/New_York"})
-        config = _install_legacy_modules(monkeypatch, functions)
-
-        with runtime_context():
-            assert functions.server.daconfig["timezone"] == "America/New_York"
-            assert functions.server.daconfig["debug"] is True
-
-        config.daconfig = {"timezone": "Europe/Paris"}
-        with runtime_context():
-            assert functions.server.daconfig["timezone"] == "Europe/Paris"
-
-    def test_nested_contexts_restore_outer_server_config(self, monkeypatch):
-        from docassemble_simulator._runtime import runtime_context
-
-        functions = _legacy_functions(daconfig={"timezone": "America/New_York"})
-        config = _install_legacy_modules(monkeypatch, functions)
-
-        with runtime_context():
-            config.daconfig = {"timezone": "Europe/Paris"}
-            with runtime_context():
-                assert functions.server.daconfig["timezone"] == "Europe/Paris"
-            assert functions.server.daconfig["timezone"] == "America/New_York"
-
-    def test_exception_still_restores_server_config(self, monkeypatch):
-        from docassemble_simulator._runtime import runtime_context
-
-        functions = _legacy_functions(daconfig={"timezone": "America/New_York"})
-        config = _install_legacy_modules(monkeypatch, functions)
-
-        with runtime_context():
-            outer = functions.server.daconfig
-            config.daconfig = {"timezone": "Europe/Paris"}
-            with (
-                pytest.raises(RuntimeError, match="boom"),
-                runtime_context(),
-            ):
-                assert functions.server.daconfig["timezone"] == "Europe/Paris"
-                raise RuntimeError("boom")
-            assert functions.server.daconfig == outer
-
-        assert functions.server.daconfig["timezone"] == "America/New_York"
-
-    def test_incomplete_runtime_names_missing_capability(self, monkeypatch):
+class TestRuntimeContext:
+    def test_missing_thread_context_reports_unsupported_runtime(self, monkeypatch):
         from docassemble_simulator._runtime import (
             RuntimeCompatibilityError,
             runtime_context,
         )
 
-        functions = _legacy_functions(omit=("backup_thread_variables",))
-        _install_legacy_modules(monkeypatch, functions)
+        purge_docassemble_modules(monkeypatch)
+        _install_bare_docassemble(monkeypatch)
 
         with (
-            pytest.raises(RuntimeCompatibilityError, match="backup_thread_variables"),
+            pytest.raises(
+                RuntimeCompatibilityError, match="docassemble.base.thread_context"
+            ),
             runtime_context(),
         ):
-            pass  # pragma: no cover - adapter rejects before entry
+            pass  # pragma: no cover - rejects before entry
 
-
-class TestLegacyFakeRedis:
-    def test_redis_installed_and_preserved_on_reinstall(self, monkeypatch):
-        from docassemble_simulator._runtime import FakeRedis, register_hooks
-
-        functions = _legacy_functions()
-        _install_legacy_modules(monkeypatch, functions)
-        util = types.ModuleType("docassemble.base.util")
-        util.Individual = type("Individual", (), {})
-        monkeypatch.setitem(sys.modules, "docassemble.base.util", util)
-
-        register_hooks()
-        assert isinstance(functions.server.server_redis, FakeRedis)
-        assert isinstance(functions.server.server_redis_user, FakeRedis)
-
-        redis, redis_user = (
-            functions.server.server_redis,
-            functions.server.server_redis_user,
+    def test_incomplete_thread_context_names_missing_helper(self, monkeypatch):
+        from docassemble_simulator._runtime import (
+            RuntimeCompatibilityError,
+            runtime_context,
         )
-        register_hooks()
-        assert functions.server.server_redis is redis
-        assert functions.server.server_redis_user is redis_user
+
+        da, base = _docassemble_package()
+        thread_context = types.ModuleType("docassemble.base.thread_context")
+        thread_context.global_context = lambda g: None
+        base.thread_context = thread_context
+        _install_modules(
+            monkeypatch,
+            {
+                "docassemble": da,
+                "docassemble.base": base,
+                "docassemble.base.thread_context": thread_context,
+            },
+        )
+
+        with (
+            pytest.raises(
+                RuntimeCompatibilityError,
+                match=r"docassemble\.base\.thread_context\.empty_globals",
+            ),
+            runtime_context(),
+        ):
+            pass  # pragma: no cover - rejects before entry
 
 
 # Runtime-seam error-classification tests below exercise private helpers
 # (_is_missing_module, _install_relationship_methods,
-# _legacy_functions_or_none, _SimulatorRuntimeBindings) against stub modules.
+# _SimulatorRuntimeBindings) against stub modules.
 # Per ADR-0002's adapter carve-out, these are narrowly focused seam tests for
 # behavior not reachable through the catalog/execution/render/CLI interfaces
 # without a real target runtime; each asserts observable error behavior, never
 # private structure.
 class TestIncompleteRuntime:
+    def test_register_hooks_missing_plugin_manager_is_actionable(self, monkeypatch):
+        from docassemble_simulator._runtime import (
+            RuntimeCompatibilityError,
+            register_hooks,
+        )
+
+        purge_docassemble_modules(monkeypatch)
+        _install_bare_docassemble(monkeypatch)
+
+        with pytest.raises(
+            RuntimeCompatibilityError, match="docassemble.base.plugin_manager"
+        ) as caught:
+            register_hooks()
+        assert "1.10.18+" in str(caught.value)
+
     def test_register_hooks_missing_util_is_actionable(self, monkeypatch):
         from docassemble_simulator._runtime import (
             RuntimeCompatibilityError,
@@ -422,8 +238,8 @@ class TestIncompleteRuntime:
         )
 
         da, base = _docassemble_package()
-        functions = types.ModuleType("docassemble.base.functions")
-        functions.server = types.SimpleNamespace()
+        pm_module = types.ModuleType("docassemble.base.plugin_manager")
+        pm_module.pm = types.SimpleNamespace(get_plugin=lambda name: object())
         config = types.ModuleType("docassemble.base.config")
         config.daconfig = {}
         _install_modules(
@@ -431,13 +247,10 @@ class TestIncompleteRuntime:
             {
                 "docassemble": da,
                 "docassemble.base": base,
-                "docassemble.base.functions": functions,
+                "docassemble.base.plugin_manager": pm_module,
                 "docassemble.base.config": config,
             },
-            absent=(
-                "docassemble.base.util",
-                "docassemble.base.plugin_manager",
-            ),
+            absent=("docassemble.base.util",),
         )
 
         with pytest.raises(RuntimeCompatibilityError, match="util"):
@@ -572,25 +385,39 @@ class TestIncompleteRuntime:
         finally:
             sys.meta_path.pop(0)
 
-    def test_legacy_functions_or_none_broken_dep_propagates(self, monkeypatch):
+    def test_background_fallback_missing_background_is_actionable(self, monkeypatch):
+        from docassemble_simulator._runtime import (
+            RuntimeCompatibilityError,
+            _install_background_action_fallback,
+        )
+
+        purge_docassemble_modules(monkeypatch)
+        _install_bare_docassemble(monkeypatch)
+
+        with pytest.raises(
+            RuntimeCompatibilityError, match="docassemble.base.background"
+        ):
+            _install_background_action_fallback("foreground")
+
+    def test_background_fallback_broken_dep_propagates(self, monkeypatch):
         import importlib.abc
 
-        from docassemble_simulator._runtime import _legacy_functions_or_none
+        from docassemble_simulator._runtime import _install_background_action_fallback
 
         purge_docassemble_modules(monkeypatch)
         _install_bare_docassemble(monkeypatch)
 
         class _Broken(importlib.abc.MetaPathFinder):
             def find_spec(self, fullname, path=None, target=None):
-                if fullname == "docassemble.base.functions":
+                if fullname == "docassemble.base.background":
                     raise ModuleNotFoundError(
-                        "broken dep inside functions", name="some_internal_dep"
+                        "broken dep inside background", name="some_internal_dep"
                     )
 
         sys.meta_path.insert(0, _Broken())
         try:
             with pytest.raises(ModuleNotFoundError, match="broken dep"):
-                _legacy_functions_or_none()
+                _install_background_action_fallback("foreground")
         finally:
             sys.meta_path.pop(0)
 
@@ -600,7 +427,7 @@ class TestIncompleteRuntime:
         from docassemble_simulator._runtime import runtime_context
 
         purge_docassemble_modules(monkeypatch)
-        _stub_legacy_server_modules(monkeypatch)
+        _install_bare_docassemble(monkeypatch)
 
         class _Broken(importlib.abc.MetaPathFinder):
             def find_spec(self, fullname, path=None, target=None):
@@ -618,61 +445,6 @@ class TestIncompleteRuntime:
                 pass  # pragma: no cover - detection rejects before entry
         finally:
             sys.meta_path.pop(0)
-
-
-class TestLegacyBackgroundFallback:
-    def _stub_legacy_without_background(self, monkeypatch, *, this_thread=None):
-        from stub_runtime import stub_legacy_without_background
-
-        return stub_legacy_without_background(monkeypatch, this_thread=this_thread)
-
-    def test_legacy_background_dispatch_completes_without_background_module(
-        self, monkeypatch
-    ):
-        from docassemble_simulator import _runtime as runtime_module
-
-        functions, util = self._stub_legacy_without_background(monkeypatch)
-
-        runtime_module.register_hooks()
-        task = functions.server.bg_action("event")
-        assert task.ready() and not task.failed()
-        assert task.get() == 42
-
-        runtime_module._install_background_action_fallback("foreground")
-        # Every legacy dispatch seam resolves without the modern module.
-        for dispatch in (
-            functions.server.bg_action,
-            functions.background_action,
-            util.background_action,
-        ):
-            task = dispatch("event")
-            assert task.ready() and not task.failed()
-            assert task.get() == 42
-
-    def test_legacy_disabled_mode_returns_pending(self, monkeypatch):
-        from docassemble_simulator import _runtime as runtime_module
-
-        functions, _ = self._stub_legacy_without_background(monkeypatch)
-
-        runtime_module._install_background_action_fallback("disabled")
-        task = functions.server.bg_action("event")
-        assert not task.ready()
-        assert not task.failed()
-
-    def test_legacy_reinstall_reasserts_server_seam(self, monkeypatch):
-        from docassemble_simulator import _runtime as runtime_module
-
-        functions, _ = self._stub_legacy_without_background(monkeypatch)
-
-        runtime_module._install_background_action_fallback("foreground")
-        task = functions.server.bg_action("event")
-        assert task.ready() and task.get() == 42
-        # Simulate a replaced legacy server object; reinstall must patch it.
-        functions.server = types.SimpleNamespace()
-        runtime_module._install_background_action_fallback("foreground")
-        task = functions.server.bg_action("event")
-        assert task.ready() and not task.failed()
-        assert task.get() == 42
 
 
 class TestMissingRuntime:
@@ -935,9 +707,9 @@ class TestForegroundBackgroundActions:
 
     Tests enter through ``_install_background_action_fallback`` — a narrowly
     focused adapter seam under ADR-0002 (no public operation installs
-    background dispatch without a real runtime) — but dispatch through the
-    same seam docassemble 1.9 calls (``server.bg_action``), asserting task
-    values only.
+    background dispatch without a real runtime) — and dispatch through the
+    1.10 seams (``functions.background_action``, ``util.background_action``,
+    ``background.bg_action``), asserting task values only.
     """
 
     def test_foreground_task_runs_event_in_current_context(self, monkeypatch, tmp_path):
@@ -955,15 +727,22 @@ class TestForegroundBackgroundActions:
                 }
             ),
         )
-        functions, _ = _stub_legacy_without_background(monkeypatch, this_thread=thread)
+        background, functions, util = _stub_background_modules(
+            monkeypatch, this_thread=thread
+        )
         with runtime_module.SimulatorRuntime().activate(
             tmp_path, background_action_mode="foreground"
         ):
             runtime_module._install_background_action_fallback("foreground")
-            task = functions.server.bg_action("event", answer=1)
+            for dispatch in (
+                functions.background_action,
+                util.background_action,
+                background.bg_action,
+            ):
+                task = dispatch("event", answer=1)
+                assert task.ready() and not task.failed()
+                assert task.get() == 7
 
-        assert task.ready() and not task.failed()
-        assert task.get() == 7
         assert thread.current_info == {}
 
     def test_foreground_action_names_a_reentrant_question(self, monkeypatch, tmp_path):
@@ -984,12 +763,12 @@ class TestForegroundBackgroundActions:
                 }
             ),
         )
-        functions, _ = _stub_legacy_without_background(monkeypatch, this_thread=thread)
+        _, functions, _ = _stub_background_modules(monkeypatch, this_thread=thread)
         with runtime_module.SimulatorRuntime().activate(
             tmp_path, background_action_mode="foreground"
         ):
             runtime_module._install_background_action_fallback("foreground")
-            task = functions.server.bg_action("al_user_bundle.create_downloads")
+            task = functions.background_action("al_user_bundle.create_downloads")
 
         assert task.failed()
         with pytest.raises(RuntimeError) as error:
@@ -1013,12 +792,12 @@ class TestForegroundBackgroundActions:
             interview_status=object(),
             interview=types.SimpleNamespace(askfor=lambda *args, **kwargs: {}),
         )
-        functions, _ = _stub_legacy_without_background(monkeypatch, this_thread=thread)
+        _, functions, _ = _stub_background_modules(monkeypatch, this_thread=thread)
         with runtime_module.SimulatorRuntime().activate(
             tmp_path, background_action_mode="foreground"
         ):
             runtime_module._install_background_action_fallback("foreground")
-            task = functions.server.bg_action("event")
+            task = functions.background_action("event")
 
         assert task.failed()
         with pytest.raises(RuntimeError) as error:
@@ -1040,7 +819,7 @@ class TestForegroundBackgroundActions:
             interview_status=object(),
             interview=object(),
         )
-        functions, _ = _stub_legacy_without_background(monkeypatch, this_thread=thread)
+        _, functions, _ = _stub_background_modules(monkeypatch, this_thread=thread)
         errors = types.ModuleType("docassemble.base.error")
         errors.BackgroundResponseError = BackgroundResponseError
         errors.BackgroundResponseActionError = type(
@@ -1055,7 +834,7 @@ class TestForegroundBackgroundActions:
             tmp_path, background_action_mode="foreground"
         ):
             runtime_module._install_background_action_fallback("foreground")
-            task = functions.server.bg_action(action)
+            task = functions.background_action(action)
 
         assert task.ready() and not task.failed()
         assert task.get() == "done"
@@ -1083,12 +862,12 @@ class TestForegroundBackgroundActions:
             interview_status=object(),
             interview=types.SimpleNamespace(askfor=clobbering_askfor),
         )
-        functions, _ = _stub_legacy_without_background(monkeypatch, this_thread=thread)
+        _, functions, _ = _stub_background_modules(monkeypatch, this_thread=thread)
         with runtime_module.SimulatorRuntime().activate(
             tmp_path, background_action_mode="foreground"
         ):
             runtime_module._install_background_action_fallback("foreground")
-            task = functions.server.bg_action("event")
+            task = functions.background_action("event")
 
         assert task.get() == "ok"
         assert thread.current_dict["x"] is outer_bundle
@@ -1097,13 +876,13 @@ class TestForegroundBackgroundActions:
     def test_disabled_mode_retains_pending_task(self, monkeypatch, tmp_path):
         from docassemble_simulator import _runtime as runtime_module
 
-        functions, _ = _stub_legacy_without_background(monkeypatch)
+        _, functions, _ = _stub_background_modules(monkeypatch)
 
         with runtime_module.SimulatorRuntime().activate(
             tmp_path, background_action_mode="disabled"
         ):
             runtime_module._install_background_action_fallback("disabled")
-            task = functions.server.bg_action("event")
+            task = functions.background_action("event")
         assert not task.ready()
         assert not task.failed()
 
