@@ -3270,6 +3270,8 @@ WHOLE_SCREEN_FIXTURE = (
     "    required: False\n"
     "  - Optional count: count\n"
     "    datatype: integer\n"
+    "    min: 18\n"
+    "    max: 100\n"
     "    required: False\n"
     "  - Optional ratio: ratio\n"
     "    datatype: number\n"
@@ -3319,6 +3321,9 @@ WHOLE_SCREEN_FIXTURE = (
     "    show if:\n"
     "      code: |\n"
     "        False\n"
+    "validation code: |\n"
+    "  if defined('count'):\n"
+    "    validated_inputs = (count, ratio, nickname)\n"
     "---\n"
     "id: summary\n"
     "mandatory: True\n"
@@ -3454,6 +3459,14 @@ def test_answer_submits_the_whole_screen_across_families(
     assert value("count") == "0", label
     assert value("ratio") == "0.0", label
     assert value("agree is None") == "True", label
+
+    assert journey.start()["ok"], label
+    answers = ("person_name=Alice", 'required_topics={"housing": true}')
+    rejected = journey.answer(*answers, "count=0")
+    assert rejected["error"]["kind"] == "validation", rejected
+    cleared = journey.answer(*answers, "count=null", "ratio=None", "nickname=null")
+    assert cleared["ok"], cleared
+    assert value("validated_inputs") == "(0, 0.0, '')", label
 
 
 OBJECT_NAMESPACE_FIXTURE = (

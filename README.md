@@ -133,7 +133,14 @@ docassemble-simulator seek M.family --activate
   dates, `0`/`0.0` for numeric fields, `None` for radio/maybe/object
   selections, the unchecked value for checkbox-style `yesno`/`noyes`, and an
   all-false dictionary for checkbox groups), so the same `sets:` question is
-  not re-asked for each variable. A submitted `checkboxes`/`multiselect`
+  not re-asked for each variable. For optional numeric and text inputs, `field=`,
+  `field=null`, and `field=None` clear even a prefilled value. A blank numeric
+  input skips rendered constraints (including length checks), but authored
+  validation sees `0` for `integer` and `0.0` for `number`, `float`, `currency`,
+  or `range`. An entered `field=0` or a prefilled zero still has to satisfy the
+  constraints. A blank cannot satisfy a required input, even if another answer
+  on the same screen just revealed or enabled it.
+  A submitted `checkboxes`/`multiselect`
   dictionary is completed the same way: a browser posts every rendered choice,
   so an omitted choice is defined `False` rather than left undefined. A
   review's continue button is described as an answerable `True` submission,
@@ -313,6 +320,27 @@ cleanly.
 the command uses a temporary isolated session. Interview/bootstrap output is
 redirected to stderr so stdout remains protocol-only. Timings are optional and
 remain in the protocol response.
+
+To check a journey's terminal screen and downloads, put `expect` on the request
+that reaches that screen. For example, the last line of a JSONL journey might be:
+
+```json
+{"operation":"answer","assignments":["review_complete=True"],"expect":{"screen":{"orig_sought":"download_documents"},"artifacts":[{"filename":"Will.docx","readable":true},{"extension":"zip","readable":true}]}}
+```
+
+`screen` compares only the named result fields. `artifacts` checks the entire
+inventory of published attachments in any order. Each entry must match a
+separate attachment using only the specified metadata (`filename`, `extension`,
+`mimetype`, `structure`, `diagnostics`). For example, `"diagnostics": []`
+requires a file with no diagnostics. Use `"artifacts": []` to require no
+attachments. Add `"readable": true` to check the file itself, including ZIP
+integrity and the main XML document in a DOCX. Omit either `screen` or
+`artifacts` to skip that check.
+
+Malformed expectations are rejected before the operation runs.
+A mismatch reports `ok: false` with error kind `expectation` **after** the
+operation; it does not undo the answer or remove its trace record. These checks
+belong to the journey, not to the [replay manifest](#retaining-replay-attachments).
 
 While a worker is running, editing the interview's source takes effect on the
 next operation. The worker checks the timestamp and size of every workspace

@@ -133,12 +133,16 @@ def accept_screen_submission(
     report it as a screen rejection.
     """
     dispositions: list[dict[str, Any]] = []
+    # A blank control and an entered zero store the same number, but only
+    # the latter goes through the browser's numeric constraints.
+    blank_numbers: set[str] = set()
     errors = _apply_assignments(
         namespace,
         screen,
         assignments,
         use_code,
         allowed=_answerable_fields(screen),
+        blank_numbers=blank_numbers,
         dispositions=dispositions,
     )
     if errors:
@@ -156,7 +160,9 @@ def accept_screen_submission(
         else:
             # The whole screen is submitted: browser defaults and blanks for
             # optional fields, then the required gate.
-            submission_screen = _submit_screen_fields(namespace, screen, interview)
+            submission_screen = _submit_screen_fields(
+                namespace, screen, interview, blank_numbers
+            )
     except ExecutionFailure as error:
         if error.kind != ErrorKind.JS_CONDITION_UNSUPPORTED:
             raise
@@ -191,7 +197,9 @@ def accept_screen_submission(
             active_fields=tuple(_active_field_names(screen)),
         )
     constraint_errors = (
-        _constraint_errors(namespace, submission_screen) if not partial else []
+        _constraint_errors(namespace, submission_screen, blank_numbers)
+        if not partial
+        else []
     )
     if constraint_errors:
         return ValidationRejected(
@@ -333,6 +341,13 @@ def _required_message(variable, reason):
     )
 
 
+def _has_null_choice(field):
+    return any(
+        "value" in choice and choice["value"] is None
+        for choice in field.get("choices") or []
+    )
+
+
 def _with_js_input_values(screen, assignments, use_code):
     """Keep submitted numeric spelling, which namespace parsing otherwise loses."""
     if use_code or not any("js_condition" in f for f in screen.get("fields") or []):
@@ -345,11 +360,7 @@ def _with_js_input_values(screen, assignments, use_code):
         if (
             field.get("input_type") in {"yesnomaybe", "noyesmaybe"}
             or types.get(variable) in {"yesnomaybe", "noyesmaybe", "threestate"}
-            or field.get("input_type") == "radio"
-            and any(
-                "value" in choice and choice["value"] is None
-                for choice in field.get("choices") or []
-            )
+            or (field.get("input_type") == "radio" and _has_null_choice(field))
         ):
             if parse_value(raw) is None:
                 values[variable] = "None" if raw.strip() else None
@@ -542,13 +553,19 @@ def _has_no_selected_option(value) -> bool:
     return False
 
 
-def _constraint_errors(namespace, screen):
+_NUMERIC_TYPES = frozenset({"integer", "number", "float", "currency", "range"})
+
+
+def _constraint_errors(namespace, screen, blank_numbers):
     """Check rendered form rules, independently of authored validation code."""
     errors = []
     targets = _screen_field_targets(screen)
     for field in screen.get("fields") or []:
         variable = field.get("variable")
         if not variable or not field_eligible(field):
+            continue
+        # The browser checks the blank input, not its server-side zero.
+        if targets.get(variable, variable) in blank_numbers:
             continue
         found, value = _field_value(namespace, variable, targets)
         if not found or _is_empty_value(value):
@@ -580,13 +597,7 @@ def _constraint_errors(namespace, screen):
                     if key == "minlength"
                     else length > int(float(bound))
                 )
-            elif key in {"min", "max", "step"} and datatype in {
-                "integer",
-                "float",
-                "number",
-                "currency",
-                "range",
-            }:
+            elif key in {"min", "max", "step"} and datatype in _NUMERIC_TYPES:
                 try:
                     number, limit = Decimal(str(value)), Decimal(str(bound))
                     if key == "min":
@@ -612,6 +623,16 @@ def _constraint_errors(namespace, screen):
     return errors
 
 
+def _offers_null_radio(field):
+    input_type = field.get("input_type")
+    datatype = field.get("type")
+    if input_type in {"yesnomaybe", "noyesmaybe"}:
+        return True
+    if input_type != "radio" and not (input_type is None and datatype == "threestate"):
+        return False
+    return datatype in {"yesnomaybe", "noyesmaybe"} or _has_null_choice(field)
+
+
 def _selected_null_targets(
     screen: dict[str, Any], assignments: tuple[tuple[str, str], ...]
 ) -> set[str]:
@@ -627,25 +648,7 @@ def _selected_null_targets(
         target = targets.get(variable, variable)
         selected.discard(target)
         field = specs.get(variable) or {}
-        if (
-            raw.strip()
-            and parse_value(raw) is None
-            and (
-                field.get("input_type") in {"radio", "yesnomaybe", "noyesmaybe"}
-                or (
-                    field.get("input_type") is None
-                    and field.get("type") == "threestate"
-                )
-            )
-            and (
-                field.get("input_type") in {"yesnomaybe", "noyesmaybe"}
-                or field.get("type") in {"yesnomaybe", "noyesmaybe"}
-                or any(
-                    "value" in choice and choice["value"] is None
-                    for choice in field.get("choices") or []
-                )
-            )
-        ):
+        if raw.strip() and parse_value(raw) is None and _offers_null_radio(field):
             selected.add(target)
     return selected
 
@@ -722,7 +725,7 @@ def _blankable_fields(namespace, screen):
         yield variable, default, field.get("required") is not False, field
 
 
-def _submit_screen_fields(namespace, screen, interview):
+def _submit_screen_fields(namespace, screen, interview, blank_numbers):
     """Define every visible field the browser would submit, like a form POST.
 
     Defaults become the submitted values (the browser prefills them), optional
@@ -761,6 +764,8 @@ def _submit_screen_fields(namespace, screen, interview):
         blank = _browser_blank(field)
         if blank is not _NO_BLANK:
             blanks.append((variable, blank))
+            if datatype in _NUMERIC_TYPES:
+                blank_numbers.add(targets.get(variable, variable))
     for variable, blank in blanks:
         _set_namespace_value(namespace, targets.get(variable, variable), blank)
     return screen
@@ -796,7 +801,7 @@ def _browser_blank(field):
         return DAEmpty()
     if datatype == "integer":
         return 0
-    if datatype in {"number", "float", "currency", "range"}:
+    if datatype in _NUMERIC_TYPES:
         return 0.0
     if datatype == "boolean":
         if input_type in _RADIO_BOOLEAN_INPUT_TYPES:
@@ -890,6 +895,7 @@ def _apply_assignments(
     use_code,
     allowed=None,
     dispositions=None,
+    blank_numbers=None,
 ):
     errors = []
     dispositions = dispositions if dispositions is not None else []
@@ -917,24 +923,30 @@ def _apply_assignments(
             value = parse_value(raw)
             datatype = field_types.get(variable, "")
             target = targets.get(variable, variable)
-            custom_hook = _custom_datatype_hook(
-                (field_specs.get(variable) or {}).get("type", "")
-            )
+            field = field_specs.get(variable) or {}
+            if blank_numbers is not None:
+                blank_numbers.discard(target)
+            custom_hook = _custom_datatype_hook(field.get("type", ""))
             if custom_hook is not None:
-                value = _coerce_custom_datatype(
-                    custom_hook, raw, target, field_specs.get(variable) or {}
-                )
+                value = _coerce_custom_datatype(custom_hook, raw, target, field)
             elif datatype == "date":
                 value = _coerce_date(raw, value)
+            elif (datatype in _NUMERIC_TYPES or datatype == "text") and (
+                not raw.strip()
+                or (
+                    # A hidden or disabled required control can become eligible
+                    # during this submission. Preserve its empty value until then.
+                    field.get("submission_required", field.get("required")) is False
+                    and value in (None, "")
+                    # A null option in a dropdown or radio group is a selection.
+                    and not (value is None and _has_null_choice(field))
+                )
+            ):
+                value = _browser_blank(field)
+                if datatype in _NUMERIC_TYPES and blank_numbers is not None:
+                    blank_numbers.add(target)
             elif raw.strip() == "":
-                # An empty input is a browser submission too: numeric fields
-                # become zero, booleans become None, and an empty object
-                # selection is not set at all.
-                if datatype == "integer":
-                    value = 0
-                elif datatype in {"number", "float", "currency", "range"}:
-                    value = 0.0
-                elif datatype in {"boolean", "threestate"}:
+                if datatype in {"boolean", "threestate"}:
                     value = None
                 elif datatype in {"object", "object_radio"}:
                     dispositions.append(

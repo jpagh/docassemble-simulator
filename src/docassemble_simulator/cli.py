@@ -194,6 +194,7 @@ EXIT_CODES = {
     ErrorKind.FAULT: 3,
     ErrorKind.RUNTIME_COMPATIBILITY: 2,
     ErrorKind.TRACE_MISMATCH: 2,
+    ErrorKind.EXPECTATION: 2,
     ErrorKind.TIMEOUT: 2,
 }
 
@@ -748,8 +749,15 @@ def cmd_worker(args, root):
                     )
                 else:
                     stream = io.StringIO(contents)
+            from docassemble_simulator.journey import JourneyObserver
+
             recorder = _worker_journey_recorder(args, root, worker)
-            return serve(worker, stream, protocol_output, observer=recorder)
+            return serve(
+                worker,
+                stream,
+                protocol_output,
+                observer=JourneyObserver(recorder),
+            )
         finally:
             if handle is not None:
                 handle.close()

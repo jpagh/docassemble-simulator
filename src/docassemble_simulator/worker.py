@@ -507,7 +507,9 @@ def serve(
     ``observer``, when given, is called with each decoded request and its
     response envelope after the operation runs.  It exists so a command
     adapter can record execution responses without teaching this module about
-    traces; malformed requests never reach it.
+    traces; malformed requests never reach it.  An observer may also expose a
+    ``validate(request)`` method.  It runs before dispatch, and a ``ValueError``
+    becomes a typed ``input`` response without executing the operation.
 
     An observer failure is isolated, never fatal: it is logged to stderr and
     the response for that request reflects it. A response that was ``ok``
@@ -534,16 +536,33 @@ def serve(
                     ),
                 )
             else:
-                response = worker.handle(request)
-                if observer is not None:
+                response = None
+                validator = (
+                    getattr(observer, "validate", None)
+                    if observer is not None
+                    else None
+                )
+                if validator is not None:
                     try:
-                        observer(request, response)
-                    except Exception as error:  # noqa: BLE001 - see docstring
-                        print(
-                            f"worker observer failed: {type(error).__name__}: {error}",
-                            file=sys.stderr,
+                        validator(request)
+                    except ValueError as error:
+                        response = worker._response(
+                            request.get("id") if isinstance(request, dict) else None,
+                            error=_failure(ErrorKind.INPUT, str(error)),
                         )
-                        response = _recording_failure(worker, request, response, error)
+                if response is None:
+                    response = worker.handle(request)
+                    if observer is not None:
+                        try:
+                            observer(request, response)
+                        except Exception as error:  # noqa: BLE001 - see docstring
+                            print(
+                                f"worker observer failed: {type(error).__name__}: {error}",
+                                file=sys.stderr,
+                            )
+                            response = _recording_failure(
+                                worker, request, response, error
+                            )
             failed = failed or not response.get("ok", False)
             output_stream.write(
                 json.dumps(response, separators=(",", ":"), default=str) + "\n"

@@ -29,6 +29,7 @@ class ErrorKind(StrEnum):
     CONFIGURATION = "configuration"
     UNRESOLVED_VARIABLE = "unresolved-variable"
     TRACE_MISMATCH = "trace-mismatch"
+    EXPECTATION = "expectation"
     TIMEOUT = "timeout"
 
 
