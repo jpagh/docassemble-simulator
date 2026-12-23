@@ -554,6 +554,20 @@ def _has_no_selected_option(value) -> bool:
 
 
 _NUMERIC_TYPES = frozenset({"integer", "number", "float", "currency", "range"})
+_TEXT_TYPES = frozenset(
+    {
+        "text",
+        "email",
+        "phone",
+        "telephone",
+        "area",
+        "raw",
+        "date",
+        "datetime",
+        "datetime-local",
+        "time",
+    }
+)
 
 
 def _constraint_errors(namespace, screen, blank_numbers):
@@ -820,18 +834,7 @@ def _browser_blank(field):
         if not any("value" in choice for choice in field.get("choices") or []):
             return None
         return _checkbox_group_elements(field, {})
-    if datatype in {
-        "text",
-        "email",
-        "phone",
-        "telephone",
-        "area",
-        "raw",
-        "date",
-        "datetime",
-        "datetime-local",
-        "time",
-    }:
+    if datatype in _TEXT_TYPES:
         return ""
     return _NO_BLANK
 
@@ -929,9 +932,7 @@ def _apply_assignments(
             custom_hook = _custom_datatype_hook(field.get("type", ""))
             if custom_hook is not None:
                 value = _coerce_custom_datatype(custom_hook, raw, target, field)
-            elif datatype == "date":
-                value = _coerce_date(raw, value)
-            elif (datatype in _NUMERIC_TYPES or datatype == "text") and (
+            elif (datatype in _NUMERIC_TYPES or datatype in _TEXT_TYPES) and (
                 not raw.strip()
                 or (
                     # A hidden or disabled required control can become eligible
@@ -945,6 +946,8 @@ def _apply_assignments(
                 value = _browser_blank(field)
                 if datatype in _NUMERIC_TYPES and blank_numbers is not None:
                     blank_numbers.add(target)
+            elif datatype == "date":
+                value = _coerce_date(raw, value)
             elif raw.strip() == "":
                 if datatype in {"boolean", "threestate"}:
                     value = None

@@ -550,6 +550,15 @@ def serve(
                             request.get("id") if isinstance(request, dict) else None,
                             error=_failure(ErrorKind.INPUT, str(error)),
                         )
+                    except Exception as error:  # noqa: BLE001 - see docstring
+                        print(
+                            f"worker observer validation failed: {type(error).__name__}: {error}",
+                            file=sys.stderr,
+                        )
+                        response = worker._response(
+                            request.get("id") if isinstance(request, dict) else None,
+                            error=_failure(ErrorKind.INPUT, str(error)),
+                        )
                 if response is None:
                     response = worker.handle(request)
                     if observer is not None:

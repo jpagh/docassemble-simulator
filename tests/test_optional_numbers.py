@@ -132,3 +132,55 @@ def test_prefilled_or_entered_zero_still_checked(
         assert value('count') == '0'
         """,
     )
+
+
+def test_optional_text_like_inputs_clear_prefilled_defaults(
+    family_python,  # noqa: F811
+    tmp_path,
+):
+    _execute(
+        family_python,
+        tmp_path,
+        _submission_interview("""
+        question: Optional text-like fields
+        fields:
+          - Ready: entry
+            datatype: yesno
+          - Notes: notes
+            datatype: area
+            required: False
+            default: Keep me
+          - Email: email
+            datatype: email
+            required: False
+            default: user@example.com
+          - Phone: phone
+            datatype: phone
+            required: False
+            default: 555-1234
+          - Optional date: optional_date
+            datatype: date
+            required: False
+            default: '2026-01-15'
+        validation code: |
+          submitted = (notes, email, phone, optional_date)
+        ---
+        mandatory: True
+        question: Accepted
+        """),
+        """
+        for token in ('', 'null', 'None', '""'):
+            started = execution.run(Start())
+            assert started.ok, started
+            assignments = (
+                ('entry', 'True'),
+                ('notes', token),
+                ('email', token),
+                ('phone', token),
+                ('optional_date', token),
+            )
+            accepted = execution.run(Answer(assignments))
+            assert accepted.ok, (token, accepted)
+            assert value('submitted') == "('', '', '', '')", token
+        """,
+    )

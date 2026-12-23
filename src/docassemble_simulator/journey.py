@@ -112,6 +112,21 @@ def expectation_mismatches(
     return mismatches
 
 
+def _json_equal(left: Any, right: Any) -> bool:
+    """Compare decoded JSON values without conflating booleans and numbers."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _json_equal(a, b) for a, b in zip(left, right)
+        )
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _json_equal(left[key], right[key]) for key in left
+        )
+    return left == right
+
+
 def _screen_mismatches(
     expected_screen: dict[str, Any], response: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -136,7 +151,7 @@ def _screen_mismatches(
                     "expected": expected,
                 }
             )
-        elif actual != expected:
+        elif not _json_equal(actual, expected):
             mismatches.append(
                 {
                     "check": f"screen.{key}",
@@ -172,7 +187,7 @@ def _attachment_mismatches(
                 "actual": len(actual),
             }
         )
-    expected_unmatched, actual_unmatched = _unmatched_attachments(
+    expected_unmatched, actual_unmatched, readability_issues = _unmatched_attachments(
         expected_entries, actual
     )
     for index in expected_unmatched:
@@ -188,7 +203,10 @@ def _attachment_mismatches(
             {
                 "check": "artifacts",
                 "message": f"unexpected published attachment #{index + 1}",
-                "actual": _attachment_summary(actual[index]),
+                "actual": _attachment_summary(
+                    actual[index],
+                    readability_issue=readability_issues.get(index, _MISSING),
+                ),
             }
         )
     return mismatches
@@ -196,21 +214,21 @@ def _attachment_mismatches(
 
 def _unmatched_attachments(
     expected_entries: list[dict[str, Any]], actuals: list[Any]
-) -> tuple[list[int], list[int]]:
+) -> tuple[list[int], list[int], dict[int, str | None]]:
     """Multiset-match expected descriptors to actual attachments (order-insensitive)."""
-    readability: dict[int, bool] = {}
+    readability_issues: dict[int, str | None] = {}
 
     def matches(entry: dict[str, Any], actual_index: int) -> bool:
         actual = actuals[actual_index]
         if not isinstance(actual, dict):
             return False
         for field in _METADATA_FIELDS:
-            if field in entry and actual.get(field) != entry[field]:
+            if field in entry and not _json_equal(actual.get(field), entry[field]):
                 return False
         if "readable" in entry:
-            if actual_index not in readability:
-                readability[actual_index] = _attachment_readable(actual)
-            if readability[actual_index] != entry["readable"]:
+            if actual_index not in readability_issues:
+                readability_issues[actual_index] = _attachment_readability_issue(actual)
+            if (readability_issues[actual_index] is None) != entry["readable"]:
                 return False
         return True
 
@@ -243,48 +261,61 @@ def _unmatched_attachments(
     return (
         sorted(set(range(len(expected_entries))) - matched_expected),
         sorted(set(range(len(actuals))) - matched_actual),
+        readability_issues,
     )
 
 
-def _attachment_summary(attachment: Any) -> Any:
+def _attachment_summary(attachment: Any, *, readability_issue: Any = _MISSING) -> Any:
     if not isinstance(attachment, dict):
         return attachment
-    return {
+    summary = {
         field: attachment[field] for field in _METADATA_FIELDS if field in attachment
     }
+    if readability_issue is not _MISSING:
+        summary["readable"] = readability_issue is None
+        if readability_issue is not None:
+            summary["readability_error"] = readability_issue
+    return summary
 
 
-def _attachment_readable(attachment: dict[str, Any]) -> bool:
+def _attachment_readability_issue(attachment: dict[str, Any]) -> str | None:
     raw_path = attachment.get("path")
     if not isinstance(raw_path, str) or not raw_path:
-        return False
+        return "missing attachment path"
     path = Path(raw_path)
     try:
         if not path.is_file():
-            return False
+            return "file does not exist" if not path.exists() else "path is not a file"
         with path.open("rb") as stream:
-            stream.read(1)
-        extension = str(attachment.get("extension") or path.suffix.lstrip(".")).lower()
+            if not stream.read(1):
+                return "file is empty"
+        extension = (
+            str(attachment.get("extension") or path.suffix).strip().lstrip(".").lower()
+        )
         if extension not in {"docx", "zip"}:
-            return True
+            return None
         with ZipFile(path) as archive:
-            if archive.testzip() is not None:
-                return False
+            bad_member = archive.testzip()
+            if bad_member is not None:
+                return f"corrupt archive entry: {bad_member}"
             if extension == "docx":
                 document = archive.read("word/document.xml")
                 if not document:
-                    return False
+                    return "word/document.xml is empty"
                 ElementTree.fromstring(document)
-        return True
+        return None
     except (
         BadZipFile,
+        EOFError,
         ElementTree.ParseError,
         KeyError,
+        NotImplementedError,
         OSError,
         RuntimeError,
+        ValueError,
         zlib.error,
-    ):
-        return False
+    ) as error:
+        return f"{type(error).__name__}: {error}"
 
 
 def apply_request_expectation(request: Any, response: dict[str, Any]) -> None:

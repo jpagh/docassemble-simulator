@@ -108,6 +108,8 @@ def _attachment_dict(path: Path, *, extension: str | None = None) -> dict:
         {"artifacts": [{"extension": None}]},
         {"artifacts": [{"mimetype": ""}]},
         {"artifacts": [{"structure": None}]},
+        {"artifacts": [{"diagnostics": "none"}]},
+        {"artifacts": [{"diagnostics": {}}]},
         {"artifacts": [{"readable": "yes"}]},
         {"artifacts": [{"readable": 1}]},
     ],
@@ -191,6 +193,63 @@ def test_screen_expectation_is_a_subset_match_and_reports_differences():
     )
     assert non_screen[0]["check"] == "screen"
     assert "not a screen object" in non_screen[0]["message"]
+
+
+def test_expectations_distinguish_booleans_from_numbers():
+    response = {
+        "ok": True,
+        "result": {
+            "dynamic_fields": False,
+            "count": 1,
+            "nested": {"flags": [True, 0]},
+        },
+        "attachments": [
+            {
+                "filename": "report.docx",
+                "diagnostics": [{"count": 1, "fatal": False}],
+            }
+        ],
+    }
+    assert (
+        expectation_mismatches(
+            {
+                "screen": {
+                    "dynamic_fields": False,
+                    "count": 1,
+                    "nested": {"flags": [True, 0]},
+                },
+                "artifacts": [
+                    {
+                        "filename": "report.docx",
+                        "diagnostics": [{"count": 1, "fatal": False}],
+                    }
+                ],
+            },
+            response,
+        )
+        == []
+    )
+    mismatches = expectation_mismatches(
+        {
+            "screen": {
+                "dynamic_fields": 0,
+                "count": True,
+                "nested": {"flags": [1, False]},
+            },
+            "artifacts": [
+                {
+                    "filename": "report.docx",
+                    "diagnostics": [{"count": True, "fatal": 0}],
+                }
+            ],
+        },
+        response,
+    )
+    checks = [item["check"] for item in mismatches]
+    assert "screen.dynamic_fields" in checks
+    assert "screen.count" in checks
+    assert "screen.nested" in checks
+    assert "artifacts" in checks
 
 
 def test_apply_request_expectation_rewrites_only_unmet_successes():
@@ -317,6 +376,11 @@ def test_attachments_readable_expectation_checks_file_and_archive_contents(tmp_p
     _write_docx(docx)
     bundle = tmp_path / "ok.zip"
     _write_zip(bundle)
+    plain = tmp_path / "notes.txt"
+    plain.write_text("hello", encoding="utf-8")
+    empty_plain = tmp_path / "empty.pdf"
+    empty_plain.write_bytes(b"")
+    missing_plain = tmp_path / "missing.txt"
     corrupt = tmp_path / "corrupt.docx"
     corrupt.write_text("not a zip", encoding="utf-8")
     missing = tmp_path / "missing.docx"
@@ -328,7 +392,11 @@ def test_attachments_readable_expectation_checks_file_and_archive_contents(tmp_p
     for path, extension in (
         (docx, "docx"),
         (bundle, "zip"),
+        (plain, "txt"),
+        (empty_plain, "pdf"),
+        (missing_plain, "txt"),
         (corrupt, "docx"),
+        (corrupt, ".docx"),
         (missing, "docx"),
         (malformed, "docx"),
         (no_document, "docx"),
@@ -346,13 +414,21 @@ def test_attachments_readable_expectation_checks_file_and_archive_contents(tmp_p
             }
         ]
         mismatches = expectation_mismatches({"artifacts": expected}, response)
-        if path in {docx, bundle}:
+        if path in {docx, bundle, plain}:
             assert mismatches == [], path
         else:
             assert any(
                 item.get("message") == "no published attachment matched expectation #1"
                 for item in mismatches
             ), path
+            unexpected = [
+                item
+                for item in mismatches
+                if item.get("message") == "unexpected published attachment #1"
+            ]
+            assert len(unexpected) == 1, mismatches
+            assert unexpected[0]["actual"]["readable"] is False, unexpected[0]
+            assert unexpected[0]["actual"]["readability_error"], unexpected[0]
 
     unreadable = {
         "ok": True,
@@ -374,6 +450,63 @@ def test_attachments_readable_expectation_checks_file_and_archive_contents(tmp_p
         )
         == []
     )
+
+
+def test_attachments_diagnostics_expectation_matches_and_mismatches():
+    clean = {
+        "ok": True,
+        "result": {},
+        "attachments": [{"filename": "a.docx", "diagnostics": []}],
+    }
+    warned = {
+        "ok": True,
+        "result": {},
+        "attachments": [
+            {
+                "filename": "a.docx",
+                "diagnostics": [{"kind": "docx-structure", "message": "nested"}],
+            }
+        ],
+    }
+    assert (
+        expectation_mismatches(
+            {"artifacts": [{"filename": "a.docx", "diagnostics": []}]}, clean
+        )
+        == []
+    )
+    mismatches = expectation_mismatches(
+        {"artifacts": [{"filename": "a.docx", "diagnostics": []}]}, warned
+    )
+    assert any(
+        item.get("message") == "no published attachment matched expectation #1"
+        for item in mismatches
+    )
+
+
+def test_serve_isolates_unexpected_observer_validation_errors(tmp_path):
+    class BrokenValidator:
+        def validate(self, request):
+            if isinstance(request, dict) and request.get("id") == "boom":
+                raise RuntimeError("validator exploded")
+
+        def __call__(self, request, response):
+            pass
+
+    execution = FakeExecution(tmp_path, Outcome(True, {"kind": "finished"}))
+    worker = Worker(tmp_path, execution=execution)
+    code, responses = _serve(
+        worker,
+        BrokenValidator(),
+        '{"id":"boom","operation":"status"}\n'
+        '{"id":"ok","operation":"status"}\n'
+        '{"id":"stop","operation":"shutdown"}\n',
+    )
+    assert code == 2
+    assert [response["id"] for response in responses] == ["boom", "ok", "stop"]
+    assert responses[0]["ok"] is False
+    assert responses[0]["error"]["kind"] == "input"
+    assert "validator exploded" in responses[0]["error"]["message"]
+    assert responses[1]["ok"] is True
 
 
 def test_serve_enforces_expectations_after_recording_the_actual_response(tmp_path):
