@@ -10,11 +10,10 @@
 # contract family contributed no passing coverage.
 #
 # Runtime tests are safe to distribute because every test uses pytest's
-# per-test temporary workspace. The default follows the machine but stays
-# bounded at four workers, which measured well ahead of the old fixed default
-# of two; when neither CPU probe answers, it falls back to the old conservative
-# two instead of assuming a large machine. Set DASIMULATOR_RUNTIME_WORKERS=1
-# for serial debugging.
+# per-test temporary workspace. The default follows the machine up to eight
+# workers (scaling down naturally on smaller CI runners); when neither CPU
+# probe answers, it falls back to a conservative two instead of assuming a
+# large machine. Set DASIMULATOR_RUNTIME_WORKERS=1 for serial debugging.
 #
 # usage: scripts/test-runtime [--modern PATH] [pytest args...]
 set -euo pipefail
@@ -42,16 +41,16 @@ else
     # Neither getconf nor sysctl answered: stay conservative rather than
     # assuming a large machine.
     workers=2
-  elif (( cpu_count < 4 )); then
+  elif (( cpu_count < 8 )); then
     workers="$cpu_count"
   else
-    workers=4
+    workers=8
   fi
 fi
 
-if ! [[ "$workers" =~ ^[1-9][0-9]*$ ]] || (( workers > 8 )); then
-  echo "error: DASIMULATOR_RUNTIME_WORKERS must be an integer from 1 to 8 (got '$workers')" >&2
-  echo "       use 1 for serial execution; the default is min(4, CPU count), or 2 when no CPU probe answers" >&2
+if ! [[ "$workers" =~ ^[1-9][0-9]*$ ]] || (( workers > 16 )); then
+  echo "error: DASIMULATOR_RUNTIME_WORKERS must be an integer from 1 to 16 (got '$workers')" >&2
+  echo "       use 1 for serial execution; the default is min(8, CPU count), or 2 when no CPU probe answers" >&2
   exit 2
 fi
 
@@ -87,7 +86,7 @@ cd "$repo_root"
 echo "runtime gate: selecting 'real_runtime and not corpus' with $workers worker(s)"
 pytest_args=(--durations=15 -q)
 if (( workers > 1 )); then
-  pytest_args+=(-n "$workers")
+  pytest_args+=(-n "$workers" --dist worksteal)
 fi
 pytest_args+=(-m 'real_runtime and not corpus' "$@")
 set +e

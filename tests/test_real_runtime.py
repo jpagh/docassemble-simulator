@@ -2095,7 +2095,9 @@ def test_cyclic_namespace_reports_unresolved_variable(
     )
 
 
-def test_sessions_are_isolated_by_effective_config(real_python, real_workspace):
+def test_sessions_are_isolated_by_effective_config(
+    real_python, real_workspace, worker_journey
+):
     interpreter = real_python
     root = real_workspace
     default_config = root / ".config" / "simulator" / "config.toml"
@@ -2112,46 +2114,32 @@ def test_sessions_are_isolated_by_effective_config(real_python, real_workspace):
     sessions = root / ".simulator" / "sessions"
     assert len(list(sessions.glob("*.pkl"))) == 1
 
-    isolated = _run(
+    journey = worker_journey(
         interpreter,
         root,
-        "status",
-        "--config",
-        str(override),
-        expected_code=1,
+        family=MODERN,
+        arguments=("--config", str(override)),
     )
+    isolated = journey.status()
     assert not isolated["ok"]
     assert isolated["error"]["kind"] == "state"
     assert "different effective configuration" in isolated["error"]["message"]
 
-    assert _run(interpreter, root, "start", "--config", str(override))["ok"]
+    assert journey.start()["ok"]
     assert len(list(sessions.glob("*.pkl"))) == 2
 
     assert _run(interpreter, root, "status")["ok"]
-    assert _run(interpreter, root, "status", "--config", str(override))["ok"]
+    assert journey.status()["ok"]
     # Identical content from a different path is the same effective config.
     assert _run(interpreter, root, "status", "--config", str(identical))["ok"]
 
-    assert _run(
-        interpreter,
-        root,
-        "answer",
-        "--config",
-        str(override),
-        "filing_date=2026-08-26",
-        "caption=2026-08-26",
-    )["ok"]
+    assert journey.answer("filing_date=2026-08-26", "caption=2026-08-26")["ok"]
     artifact = root / "override.docx"
-    assert _run(
-        interpreter,
-        root,
+    assert journey.request(
         "render",
-        "date.docx",
-        "--config",
-        str(override),
-        "--no-assemble",
-        "--output",
-        str(artifact),
+        template="date.docx",
+        no_assemble=True,
+        output=str(artifact),
     )["ok"]
     assert artifact.is_file()
 

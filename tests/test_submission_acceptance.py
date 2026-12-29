@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import atexit
+import json
+import queue
 import subprocess
 import textwrap
+import threading
 from pathlib import Path
 
 import pytest
@@ -16,51 +20,324 @@ from test_real_runtime import (  # noqa: F401 - fixtures registered by import
 
 pytestmark = pytest.mark.real_runtime
 
-EXECUTION_SETUP = """\
+_SCENARIO_DAEMON = """\
+import contextlib
+import importlib
+import io
 import json
 import sys
+import tempfile
+import traceback
 from pathlib import Path
 
-from docassemble_simulator._runtime import SimulatorRuntime
-from docassemble_simulator.bootstrap import bootstrap
-from docassemble_simulator.execution import (
-    Answer, Evaluate, InterviewExecution, ReplayAutomatic, Seek, Start, Status,
-)
-from docassemble_simulator.preflight import ensure_importable
-from docassemble_simulator.trace import (
-    TraceEntry, replay_expectation, screen_content, screen_identity,
-)
+protocol_out = sys.stdout
+startup_out = io.StringIO()
+startup_err = io.StringIO()
 
-root = Path(sys.argv[1]).resolve()
-with SimulatorRuntime().activate(root):
-    ensure_importable(root, offline=True)
-    bootstrap()
-    execution = InterviewExecution(root, 'docassemble.acceptance:data/questions/main.yml')
+with contextlib.redirect_stdout(startup_out), contextlib.redirect_stderr(startup_err):
+    try:
+        from docassemble_simulator._runtime import SimulatorRuntime
+        from docassemble_simulator.bootstrap import bootstrap
+        from docassemble_simulator.execution import (
+            Answer,
+            Evaluate,
+            InterviewExecution,
+            ReplayAutomatic,
+            Seek,
+            Start,
+            Status,
+        )
+        from docassemble_simulator.preflight import ensure_importable
+        from docassemble_simulator.trace import (
+            TraceEntry,
+            replay_expectation,
+            screen_content,
+            screen_identity,
+        )
 
-    def value(expression):
-        observed = execution.run(Evaluate(expression))
-        assert observed.ok, observed
-        return observed.result['value']
+        with tempfile.TemporaryDirectory(prefix="dasimulator-acceptance-boot-") as boot_dir:
+            bootstrap(config_path=Path(boot_dir) / ".simulator" / "config-effective.yml")
 
-    def select_operation(mode, *, answer, seek, replay):
-        # One lookup keeps the three parametrized dispatches identical.
-        return {'answer': answer, 'seek': seek, 'replay': replay}[mode]
+        import docassemble
+        from docassemble.base import interview_cache
 
-    def expectation(screen, *, ok=True, error_kind=None, seq=1):
-        # Replay facts come from the trace-owned serializer; the entry's
-        # operation label is never part of a replay expectation.
-        return replay_expectation(TraceEntry(
-            seq=seq,
-            operation='answer',
-            phase=None,
-            submitted={},
-            ok=ok,
-            screen=screen,
-            identity=screen_identity(screen),
-            content=screen_content(screen),
-            error=None if error_kind is None else {'kind': error_kind},
-        ))
+        ready_payload = {
+            "ready": True,
+            "stdout": startup_out.getvalue(),
+            "stderr": startup_err.getvalue(),
+        }
+    except BaseException:
+        ready_payload = {
+            "ready": False,
+            "stdout": startup_out.getvalue(),
+            "stderr": startup_err.getvalue(),
+            "traceback": traceback.format_exc(),
+        }
+
+protocol_out.write(json.dumps(ready_payload) + "\\n")
+protocol_out.flush()
+if not ready_payload["ready"]:
+    raise SystemExit(1)
+
+
+def _clear_acceptance_state():
+    interview_cache.cache.clear()
+    for name in [
+        mod
+        for mod in list(sys.modules)
+        if mod == "docassemble.acceptance" or mod.startswith("docassemble.acceptance.")
+    ]:
+        sys.modules.pop(name, None)
+    if hasattr(docassemble, "acceptance"):
+        delattr(docassemble, "acceptance")
+    importlib.invalidate_caches()
+
+
+for raw_line in sys.stdin:
+    if not raw_line.strip():
+        continue
+    request = json.loads(raw_line)
+    if request.get("shutdown"):
+        break
+    root = Path(request["root"]).resolve()
+    scenario = request["scenario"]
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    saved_path = sys.path[:]
+    ok = True
+    tb = ""
+    try:
+        _clear_acceptance_state()
+        sys.path.insert(0, str(root))
+        importlib.invalidate_caches()
+        with (
+            contextlib.redirect_stdout(out_buf),
+            contextlib.redirect_stderr(err_buf),
+            SimulatorRuntime().activate(root),
+        ):
+            execution = InterviewExecution(
+                root, "docassemble.acceptance:data/questions/main.yml"
+            )
+
+            def value(expression):
+                observed = execution.run(Evaluate(expression))
+                assert observed.ok, observed
+                return observed.result["value"]
+
+            def select_operation(mode, *, answer, seek, replay):
+                # One lookup keeps the three parametrized dispatches identical.
+                return {"answer": answer, "seek": seek, "replay": replay}[mode]
+
+            def expectation(screen, *, ok=True, error_kind=None, seq=1):
+                # Replay facts come from the trace-owned serializer; the entry's
+                # operation label is never part of a replay expectation.
+                return replay_expectation(
+                    TraceEntry(
+                        seq=seq,
+                        operation="answer",
+                        phase=None,
+                        submitted={},
+                        ok=ok,
+                        screen=screen,
+                        identity=screen_identity(screen),
+                        content=screen_content(screen),
+                        error=None if error_kind is None else {"kind": error_kind},
+                    )
+                )
+
+            namespace = {
+                "__name__": "__main__",
+                "json": json,
+                "sys": sys,
+                "Path": Path,
+                "SimulatorRuntime": SimulatorRuntime,
+                "bootstrap": bootstrap,
+                "Answer": Answer,
+                "Evaluate": Evaluate,
+                "InterviewExecution": InterviewExecution,
+                "ReplayAutomatic": ReplayAutomatic,
+                "Seek": Seek,
+                "Start": Start,
+                "Status": Status,
+                "ensure_importable": ensure_importable,
+                "TraceEntry": TraceEntry,
+                "replay_expectation": replay_expectation,
+                "screen_content": screen_content,
+                "screen_identity": screen_identity,
+                "root": root,
+                "execution": execution,
+                "value": value,
+                "select_operation": select_operation,
+                "expectation": expectation,
+            }
+            exec(compile(scenario, "<acceptance-scenario>", "exec"), namespace)
+    except BaseException:
+        ok = False
+        tb = traceback.format_exc()
+    finally:
+        sys.path[:] = saved_path
+        _clear_acceptance_state()
+
+    protocol_out.write(
+        json.dumps(
+            {
+                "ok": ok,
+                "stdout": out_buf.getvalue(),
+                "stderr": err_buf.getvalue(),
+                "traceback": tb,
+            }
+        )
+        + "\\n"
+    )
+    protocol_out.flush()
 """
+
+
+_RUNNER_EOF = object()
+
+
+class _PersistentScenarioRunner:
+    """Amortize docassemble bootstrap across acceptance scenarios in one worker."""
+
+    def __init__(self, interpreter: Path):
+        self.interpreter = Path(interpreter)
+        self._responses: queue.Queue = queue.Queue()
+        self._stderr: list[str] = []
+        self._stderr_lock = threading.Lock()
+        self._closed = False
+        self.process = subprocess.Popen(
+            [str(self.interpreter), "-c", _SCENARIO_DAEMON],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+            env=_environment(),
+        )
+        self._stdout_thread = threading.Thread(
+            target=self._drain_stdout, name="acceptance-runner-stdout", daemon=True
+        )
+        self._stderr_thread = threading.Thread(
+            target=self._drain_stderr, name="acceptance-runner-stderr", daemon=True
+        )
+        self._stdout_thread.start()
+        self._stderr_thread.start()
+
+        ready = self._read_frame(timeout=120.0)
+        if not ready.get("ready"):
+            self.close()
+            raise RuntimeError(
+                "acceptance runner failed to bootstrap:\n"
+                + ready.get("stdout", "")
+                + ready.get("stderr", "")
+                + ready.get("traceback", "")
+            )
+        startup_err = ready.get("stderr", "")
+        if startup_err:
+            self.close()
+            raise RuntimeError(f"unexpected stderr during bootstrap:\n{startup_err}")
+
+    def _drain_stdout(self) -> None:
+        assert self.process.stdout is not None
+        try:
+            for line in self.process.stdout:
+                self._responses.put(line)
+        finally:
+            self._responses.put(_RUNNER_EOF)
+
+    def _drain_stderr(self) -> None:
+        assert self.process.stderr is not None
+        for line in self.process.stderr:
+            with self._stderr_lock:
+                self._stderr.append(line)
+
+    def _consume_stderr(self) -> str:
+        with self._stderr_lock:
+            text = "".join(self._stderr)
+            self._stderr.clear()
+            return text
+
+    def _read_frame(self, *, timeout: float) -> dict:
+        try:
+            item = self._responses.get(timeout=timeout)
+        except queue.Empty as error:
+            self.close()
+            raise TimeoutError(
+                f"acceptance scenario timed out after {timeout}s\n"
+                + self._consume_stderr()
+            ) from error
+        if item is _RUNNER_EOF:
+            self.close()
+            raise RuntimeError(
+                "acceptance runner exited unexpectedly\n" + self._consume_stderr()
+            )
+        return json.loads(item)
+
+    def run(self, root: Path, scenario: str, *, timeout: float = 120.0) -> dict:
+        if self._closed or self.process.poll() is not None:
+            raise RuntimeError("acceptance runner is not running")
+        assert self.process.stdin is not None
+        self.process.stdin.write(
+            json.dumps({"root": str(root), "scenario": scenario}) + "\n"
+        )
+        self.process.stdin.flush()
+        response = self._read_frame(timeout=timeout)
+        raw_stderr = self._consume_stderr()
+        if raw_stderr:
+            response["stderr"] = response.get("stderr", "") + raw_stderr
+        return response
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self.process.stdin is not None and self.process.poll() is None:
+                self.process.stdin.write('{"shutdown": true}\n')
+                self.process.stdin.flush()
+                self.process.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=5)
+        self._stdout_thread.join(timeout=2)
+        self._stderr_thread.join(timeout=2)
+        for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+
+_SCENARIO_RUNNERS: dict[str, _PersistentScenarioRunner] = {}
+
+
+def _close_scenario_runners() -> None:
+    for runner in list(_SCENARIO_RUNNERS.values()):
+        runner.close()
+    _SCENARIO_RUNNERS.clear()
+
+
+atexit.register(_close_scenario_runners)
+
+
+def _runner_for(interpreter: Path) -> _PersistentScenarioRunner:
+    key = str(Path(interpreter).resolve())
+    runner = _SCENARIO_RUNNERS.get(key)
+    if runner is None or runner._closed or runner.process.poll() is not None:
+        if runner is not None:
+            runner.close()
+        runner = _PersistentScenarioRunner(interpreter)
+        _SCENARIO_RUNNERS[key] = runner
+    return runner
 
 
 #: Shared fixture prefix: an ``entry`` code block plus the ``id: submission``
@@ -86,21 +363,19 @@ def _execute(family: RuntimeFamily, root: Path, interview: str, scenario: str) -
     questions.mkdir(parents=True)
     (package / "__init__.py").write_text("")
     (questions / "main.yml").write_text(textwrap.dedent(interview))
-    completed = subprocess.run(
-        [
-            str(family.interpreter),
-            "-c",
-            EXECUTION_SETUP + textwrap.indent(textwrap.dedent(scenario), "    "),
-            str(root),
-        ],
-        env=_environment(),
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
+    key = str(Path(family.interpreter).resolve())
+    runner = _runner_for(family.interpreter)
+    try:
+        response = runner.run(root, textwrap.dedent(scenario))
+    except (TimeoutError, RuntimeError):
+        _SCENARIO_RUNNERS.pop(key, None)
+        raise
+    assert response["ok"], (
+        response.get("stdout", "")
+        + response.get("stderr", "")
+        + response.get("traceback", "")
     )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert completed.stderr == "", completed.stderr
+    assert response.get("stderr", "") == "", response.get("stderr", "")
 
 
 @pytest.mark.parametrize("datatype", ["integer", "number", "text", "yesnoradio"])

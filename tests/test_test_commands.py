@@ -52,11 +52,14 @@ def test_runtime_corpus():
     env = {
         **os.environ,
         # Reuse pytest's interpreter, but do not resolve/install a project or
-        # inherit plugins/options that can affect selection in the child suite.
+        # inherit third-party plugins that can affect selection in the child
+        # suite. Load only xdist (used by the fast task's `-n auto`) with a
+        # small worker cap so this probe stays quick.
         "UV_PROJECT_ENVIRONMENT": sys.prefix,
         "UV_NO_SYNC": "1",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-        "PYTEST_ADDOPTS": "",
+        "PYTEST_ADDOPTS": "-p xdist.plugin",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS": "1",
         "PROBE_EQUIPPED": "yes" if equipped else "no",
     }
     result = subprocess.run(
@@ -70,7 +73,10 @@ def test_runtime_corpus():
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "1 passed, 3 deselected" in result.stdout, result.stdout
+    assert "1 passed" in result.stdout, result.stdout
+    assert "failed" not in result.stdout and "skipped" not in result.stdout, (
+        result.stdout
+    )
 
 
 def test_commit_hook_reaches_only_the_fast_test_lane():

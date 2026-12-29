@@ -208,9 +208,10 @@ def test_runtime_gate_sizes_workers_to_the_machine(tmp_path):
         env={"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "4 worker(s)" in result.stdout
+    assert "8 worker(s)" in result.stdout
     argv = args_log.read_text().splitlines()
-    assert argv[argv.index("-n") + 1] == "4"
+    assert argv[argv.index("-n") + 1] == "8"
+    assert argv[argv.index("--dist") + 1] == "worksteal"
 
 
 def test_runtime_gate_scales_down_with_a_small_machine(tmp_path):
@@ -276,7 +277,9 @@ def test_runtime_gate_supports_serial_debugging(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 worker(s)" in result.stdout
-    assert "-n" not in args_log.read_text().splitlines()
+    argv = args_log.read_text().splitlines()
+    assert "-n" not in argv
+    assert "--dist" not in argv
 
 
 def test_runtime_gate_rejects_an_unbounded_worker_override(tmp_path):
@@ -287,11 +290,11 @@ def test_runtime_gate_rejects_an_unbounded_worker_override(tmp_path):
         modern=modern,
         env={
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-            "DASIMULATOR_RUNTIME_WORKERS": "9",
+            "DASIMULATOR_RUNTIME_WORKERS": "17",
         },
     )
     assert result.returncode == 2
-    assert "from 1 to 8" in result.stderr
+    assert "from 1 to 16" in result.stderr
     assert not args_log.exists()
 
 

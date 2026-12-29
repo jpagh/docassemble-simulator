@@ -37,11 +37,11 @@
 
 [tasks.test]
     description = "Run fast development tests (excludes real runtimes and external corpus)"
-    run         = "uv run pytest -q -m 'not real_runtime and not corpus'"
+    run         = "uv run pytest -q -n auto -m 'not real_runtime and not corpus'"
 
 [tasks."test:fast"]
     description = "Run tests without real runtimes or the external corpus"
-    run         = "uv run pytest -q -m 'not real_runtime and not corpus'"
+    run         = "uv run pytest -q -n auto -m 'not real_runtime and not corpus'"
 
 [tasks."test:runtime"]
     description = "Runtime gate: provisions the docassemble lane and fails if the contract family is skipped"
