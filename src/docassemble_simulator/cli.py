@@ -1747,12 +1747,57 @@ def _trace_replay_observation(
     }
 
 
+def _trace_entry_updates_saved_screen(entry) -> bool:
+    """Whether a recorded entry's screen reflects the session's saved screen."""
+    from docassemble_simulator.trace import is_screen_outcome
+
+    if not entry.ok or not is_screen_outcome(entry.screen):
+        return False
+    intent = entry.intent or entry.operation
+    if intent in {"start", "status", "refresh", "answer", "defaults", "action"}:
+        return True
+    if intent == "seek":
+        return bool(entry.activate)
+    return False
+
+
+def _resolve_replay_action_id(
+    recorded_id: str,
+    execution,
+    recorded_saved_screen: dict[str, Any] | None,
+) -> str:
+    """Translate a legacy href-hashed action ID to its canonical payload ID.
+
+    When the recorded saved screen's action recomputes to a different canonical
+    ID and the recorded ID is absent from the live saved screen, substitute the
+    canonical ID so pre-1.10.25 schema-4 goldens keep replaying cleanly.
+    """
+    from docassemble_simulator._screen_actions import canonical_action_id
+    from docassemble_simulator.execution import Status
+    from docassemble_simulator.trace import is_screen_outcome
+
+    canonical = canonical_action_id(recorded_saved_screen, recorded_id)
+    if canonical is None or canonical == recorded_id:
+        return recorded_id
+    status = execution.run(Status())
+    if status.ok and is_screen_outcome(status.result):
+        live_actions = status.result.get("actions")
+        if isinstance(live_actions, list) and any(
+            isinstance(action, dict) and action.get("id") == recorded_id
+            for action in live_actions
+        ):
+            return recorded_id
+    return canonical
+
+
 def _trace_replay_step(
     entry,
     submitted,
     execution,
     actual_entries=(),
     attachments: list[PublishedAttachment] | None = None,
+    *,
+    recorded_saved_screen: dict[str, Any] | None = None,
 ):
     """Replay one non-grouped trace entry.
 
@@ -1761,6 +1806,7 @@ def _trace_replay_step(
     grouped operation below so their target context and activation policy stay
     operation-local.
     """
+    from docassemble_simulator.execution import ScreenAction
     from docassemble_simulator.trace import is_screen_outcome
 
     intent = entry.intent or entry.operation
@@ -1794,6 +1840,12 @@ def _trace_replay_step(
         )
     else:
         operation = _trace_replay_operation(entry, submitted)
+        if isinstance(operation, ScreenAction) and recorded_saved_screen is not None:
+            resolved_id = _resolve_replay_action_id(
+                operation.action_id, execution, recorded_saved_screen
+            )
+            if resolved_id != operation.action_id:
+                operation = ScreenAction(resolved_id)
         actual_ok, actual_screen, actual_error = _trace_replay_actual(
             execution, operation, attachments
         )
@@ -2039,6 +2091,7 @@ def _trace_replay_report(
         steps = []
         attachments = [] if artifact_dir is not None else None
         actual_entries = []
+        recorded_saved_screen = None
         first_divergence = None
         index = 0
         while index < len(recorded.entries):
@@ -2061,6 +2114,7 @@ def _trace_replay_report(
                     post_index < len(recorded.entries)
                     and recorded.entries[post_index].post_auto
                 ):
+                    post_entry = recorded.entries[post_index]
                     grouped, index = _trace_replay_automatic_group(
                         recorded.entries,
                         index,
@@ -2076,11 +2130,18 @@ def _trace_replay_report(
                     if divergence is not None:
                         first_divergence = divergence
                         break
+                    if _trace_entry_updates_saved_screen(post_entry):
+                        recorded_saved_screen = post_entry.screen
                     continue
             submitted = dict(entry.submitted)
             submitted.update(overrides.get(entry.seq, {}))
             step = _trace_replay_step(
-                entry, submitted, execution, actual_entries, attachments
+                entry,
+                submitted,
+                execution,
+                actual_entries,
+                attachments,
+                recorded_saved_screen=recorded_saved_screen,
             )
             actual_entries.append(step.pop("_actual_entry"))
             steps.append(step)
@@ -2088,6 +2149,8 @@ def _trace_replay_report(
             if not step["match"]:
                 first_divergence = step
                 break
+            if _trace_entry_updates_saved_screen(entry):
+                recorded_saved_screen = entry.screen
 
         exported = {}
         if artifact_dir is not None:

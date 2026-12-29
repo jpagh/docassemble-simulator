@@ -4829,6 +4829,20 @@ code: |
         assert runner.evaluate("selected_trust.entity").result["value"] == "'trust'"
         replay = runner.request("trace-replay", golden=str(trace))
         assert replay.ok, replay.payload
+        legacy_trace = tmp_path / "legacy-actions.trace.jsonl"
+        legacy_lines = trace.read_text(encoding="utf-8").splitlines()
+        legacy_id = "58c6ad05a22b87cb6ea4"
+        assert legacy_id != actions[0]["id"]
+        start_record = json.loads(legacy_lines[1])
+        start_record["screen"]["actions"][0]["id"] = legacy_id
+        action_record = json.loads(legacy_lines[2])
+        action_record["target"] = legacy_id
+        legacy_lines[1] = json.dumps(start_record)
+        legacy_lines[2] = json.dumps(action_record)
+        legacy_trace.write_text("\n".join(legacy_lines) + "\n", encoding="utf-8")
+        legacy_replay = runner.request("trace-replay", golden=str(legacy_trace))
+        assert legacy_replay.ok, legacy_replay.payload
+        assert legacy_replay.result["clean"] is True
     entries = load_trace(trace).entries
     assert entries[1].intent == "action"
     assert entries[1].target == actions[0]["id"]

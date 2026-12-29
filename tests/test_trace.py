@@ -1614,3 +1614,479 @@ def test_rendered_constraints_are_recorded_but_debug_only_for_comparison(tmp_pat
     loaded = load_trace(path)
     assert loaded.entries[0].screen["fields"][0]["constraints"] == {"maxlength": 4}
     assert compare_traces(old, loaded).matched
+
+
+def test_trace_replay_resolves_legacy_href_hashed_action_ids(
+    tmp_path, monkeypatch, capsys
+):
+    """Pre-1.10.25 traces with href-hashed action IDs replay via canonical payload IDs."""
+    from docassemble_simulator._screen_actions import action_id
+
+    payload = {"action": "M.estate.ips.yes_there_are_any", "arguments": {}}
+    base_screen = _screen(
+        question_name="ID list status",
+        sought="M.estate.ips.there_are_any",
+        orig_sought="M.estate.ips.there_are_any",
+        interview="estate.yml",
+    )
+    legacy_id_1 = action_id(
+        base_screen,
+        "subquestion_text",
+        1,
+        "/dasimulator/flex_interview?action=legacy1&i=estate.yml",
+    )
+    legacy_id_2 = action_id(
+        base_screen,
+        "subquestion_text",
+        2,
+        "/dasimulator/flex_interview?action=legacy2&i=estate.yml",
+    )
+    canonical_id_1 = action_id(base_screen, "subquestion_text", 1, payload)
+    canonical_id_2 = action_id(base_screen, "subquestion_text", 2, payload)
+    assert legacy_id_2 != canonical_id_2
+    assert canonical_id_1 != canonical_id_2
+
+    recorded_screen = {
+        **base_screen,
+        "actions": [
+            {
+                "id": action_id(
+                    base_screen, "subquestion_text", 0, "https://example.org"
+                ),
+                "label": "External",
+                "source": "subquestion_text",
+                "unsupported": "JavaScript and external links are not supported",
+            },
+            {
+                "id": legacy_id_1,
+                "label": "Add First",
+                "source": "subquestion_text",
+                "payload": payload,
+            },
+            {
+                "id": legacy_id_2,
+                "label": "Add Second",
+                "source": "subquestion_text",
+                "payload": payload,
+            },
+        ],
+    }
+    live_screen = {
+        **base_screen,
+        "actions": [
+            recorded_screen["actions"][0],
+            {**recorded_screen["actions"][1], "id": canonical_id_1},
+            {**recorded_screen["actions"][2], "id": canonical_id_2},
+        ],
+    }
+    transient_seek_screen = _screen(question_name="ID transient", variable="preview")
+    after_action = _screen(question_name="ID added", variable="party_name")
+
+    trace = _trace(
+        TraceEntry(
+            1,
+            "start",
+            None,
+            {},
+            True,
+            recorded_screen,
+            ScreenIdentity("id:list status", "explicit-id"),
+            screen_content(recorded_screen),
+            intent="start",
+        ),
+        TraceEntry(
+            2,
+            "seek",
+            None,
+            {},
+            True,
+            transient_seek_screen,
+            ScreenIdentity("id:transient", "explicit-id"),
+            screen_content(transient_seek_screen),
+            intent="seek",
+            target="preview",
+            activate=False,
+        ),
+        TraceEntry(
+            3,
+            "action",
+            None,
+            {},
+            True,
+            after_action,
+            ScreenIdentity("id:added", "explicit-id"),
+            screen_content(after_action),
+            intent="action",
+            target=legacy_id_2,
+        ),
+    )
+    golden = tmp_path / "legacy-action.trace.jsonl"
+    write_trace(golden, trace)
+    dispatched = []
+
+    class FakeExecution:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, operation):
+            from docassemble_simulator.execution import (
+                ScreenAction,
+                Seek,
+                Start,
+                Status,
+            )
+
+            if isinstance(operation, Start):
+                return SimpleNamespace(ok=True, result=live_screen, error=None)
+            if isinstance(operation, Seek):
+                return SimpleNamespace(
+                    ok=True, result=transient_seek_screen, error=None
+                )
+            if isinstance(operation, Status):
+                return SimpleNamespace(ok=True, result=live_screen, error=None)
+            if isinstance(operation, ScreenAction):
+                dispatched.append(operation.action_id)
+                assert operation.action_id == canonical_id_2
+                return SimpleNamespace(ok=True, result=after_action, error=None)
+            raise AssertionError(operation)
+
+    monkeypatch.setattr(
+        "docassemble_simulator.execution.InterviewExecution", FakeExecution
+    )
+    monkeypatch.setattr(
+        cli,
+        "_trace_metadata",
+        lambda root, interview, resolved_configuration=None: trace.metadata,
+    )
+    args = SimpleNamespace(
+        golden=str(golden),
+        overrides=[],
+        interview=None,
+        json=True,
+        _resolved_configuration=None,
+    )
+
+    assert cli.cmd_trace_replay(args, tmp_path) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["result"]["clean"] is True
+    assert report["result"]["counts"]["matched"] == 3
+    assert dispatched == [canonical_id_2]
+
+
+def test_trace_replay_skips_status_lookup_for_canonical_action_ids(
+    tmp_path, monkeypatch, capsys
+):
+    """Canonical payload-hashed action IDs replay directly with no Status probe."""
+    from docassemble_simulator._screen_actions import action_id
+
+    payload = {"action": "add_party", "arguments": {}}
+    base_screen = _screen(question_name="ID intro", interview="estate.yml")
+    canonical_id = action_id(base_screen, "subquestion_text", 0, payload)
+    intro = {
+        **base_screen,
+        "actions": [
+            {
+                "id": canonical_id,
+                "label": "Add party",
+                "source": "subquestion_text",
+                "payload": payload,
+            }
+        ],
+    }
+    after = _screen(question_name="ID added", variable="party_name")
+    trace = _trace(
+        TraceEntry(
+            1,
+            "start",
+            None,
+            {},
+            True,
+            intro,
+            ScreenIdentity("id:intro", "explicit-id"),
+            screen_content(intro),
+            intent="start",
+        ),
+        TraceEntry(
+            2,
+            "action",
+            None,
+            {},
+            True,
+            after,
+            ScreenIdentity("id:added", "explicit-id"),
+            screen_content(after),
+            intent="action",
+            target=canonical_id,
+        ),
+    )
+    golden = tmp_path / "canonical-action.trace.jsonl"
+    write_trace(golden, trace)
+    operations = []
+
+    class FakeExecution:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, operation):
+            from docassemble_simulator.execution import ScreenAction, Start
+
+            operations.append(type(operation).__name__)
+            if isinstance(operation, Start):
+                return SimpleNamespace(ok=True, result=intro, error=None)
+            if isinstance(operation, ScreenAction):
+                assert operation.action_id == canonical_id
+                return SimpleNamespace(ok=True, result=after, error=None)
+            raise AssertionError(operation)
+
+    monkeypatch.setattr(
+        "docassemble_simulator.execution.InterviewExecution", FakeExecution
+    )
+    monkeypatch.setattr(
+        cli,
+        "_trace_metadata",
+        lambda root, interview, resolved_configuration=None: trace.metadata,
+    )
+    args = SimpleNamespace(
+        golden=str(golden),
+        overrides=[],
+        interview=None,
+        json=True,
+        _resolved_configuration=None,
+    )
+
+    assert cli.cmd_trace_replay(args, tmp_path) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["result"]["clean"] is True
+    assert operations == ["Start", "ScreenAction"]
+
+
+def test_trace_replay_keeps_missing_action_failures_and_synthetic_ids(
+    tmp_path, monkeypatch, capsys
+):
+    """Legacy fallback does not mask removed actions or rewrite live synthetic IDs."""
+    from docassemble_simulator._screen_actions import action_id
+
+    payload = {"action": "add_party", "arguments": {}}
+    base_screen = _screen(question_name="ID intro", interview="estate.yml")
+    legacy_id = action_id(
+        base_screen,
+        "subquestion_text",
+        0,
+        "/dasimulator/flex_interview?action=old&i=estate.yml",
+    )
+    canonical_id = action_id(base_screen, "subquestion_text", 0, payload)
+
+    # 1) Removed/changed action on live screen still fails cleanly.
+    recorded_removed = {
+        **base_screen,
+        "actions": [
+            {
+                "id": legacy_id,
+                "label": "Add party",
+                "source": "subquestion_text",
+                "payload": payload,
+            }
+        ],
+    }
+    live_removed = {**base_screen, "actions": []}
+    after = _screen(question_name="ID added", variable="party_name")
+    removed_trace = _trace(
+        TraceEntry(
+            1,
+            "start",
+            None,
+            {},
+            True,
+            recorded_removed,
+            ScreenIdentity("id:intro", "explicit-id"),
+            screen_content(recorded_removed),
+            intent="start",
+        ),
+        TraceEntry(
+            2,
+            "action",
+            None,
+            {},
+            True,
+            after,
+            ScreenIdentity("id:added", "explicit-id"),
+            screen_content(after),
+            intent="action",
+            target=legacy_id,
+        ),
+    )
+    removed_golden = tmp_path / "removed-action.trace.jsonl"
+    write_trace(removed_golden, removed_trace)
+    dispatched = []
+
+    class RemovedExecution:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, operation):
+            from docassemble_simulator.execution import ScreenAction, Start, Status
+
+            if isinstance(operation, (Start, Status)):
+                return SimpleNamespace(ok=True, result=live_removed, error=None)
+            if isinstance(operation, ScreenAction):
+                dispatched.append(operation.action_id)
+                return SimpleNamespace(
+                    ok=False,
+                    result=None,
+                    error=Failure(
+                        ErrorKind.ANSWER_INPUT,
+                        "action is not available on the saved screen",
+                    ),
+                )
+            raise AssertionError(operation)
+
+    monkeypatch.setattr(
+        "docassemble_simulator.execution.InterviewExecution", RemovedExecution
+    )
+    monkeypatch.setattr(
+        cli,
+        "_trace_metadata",
+        lambda root, interview, resolved_configuration=None: removed_trace.metadata,
+    )
+    args = SimpleNamespace(
+        golden=str(removed_golden),
+        overrides=[],
+        interview=None,
+        json=True,
+        _resolved_configuration=None,
+    )
+    assert cli.cmd_trace_replay(args, tmp_path) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["error"]["details"]["clean"] is False
+    assert report["error"]["details"]["first_divergence"]["step"] == 2
+    assert dispatched == [canonical_id]
+
+    # 2) Intentional missing-action failure replays cleanly with no Status probe.
+    missing_error = {
+        "kind": ErrorKind.ANSWER_INPUT.value,
+        "message": "action is not available on the saved screen",
+    }
+    missing_trace = _trace(
+        TraceEntry(
+            1,
+            "start",
+            None,
+            {},
+            True,
+            recorded_removed,
+            ScreenIdentity("id:intro", "explicit-id"),
+            screen_content(recorded_removed),
+            intent="start",
+        ),
+        TraceEntry(
+            2,
+            "action",
+            None,
+            {},
+            False,
+            recorded_removed,
+            ScreenIdentity("id:intro", "explicit-id"),
+            screen_content(recorded_removed),
+            error=missing_error,
+            intent="action",
+            target="missing",
+        ),
+    )
+    missing_golden = tmp_path / "missing-action.trace.jsonl"
+    write_trace(missing_golden, missing_trace)
+    missing_ops = []
+
+    class MissingExecution:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, operation):
+            from docassemble_simulator.execution import ScreenAction, Start, Status
+
+            missing_ops.append(type(operation).__name__)
+            if isinstance(operation, (Start, Status)):
+                return SimpleNamespace(ok=True, result=recorded_removed, error=None)
+            if isinstance(operation, ScreenAction):
+                assert operation.action_id == "missing"
+                return SimpleNamespace(
+                    ok=False,
+                    result=None,
+                    error=Failure(
+                        ErrorKind.ANSWER_INPUT,
+                        "action is not available on the saved screen",
+                    ),
+                )
+            raise AssertionError(operation)
+
+    monkeypatch.setattr(
+        "docassemble_simulator.execution.InterviewExecution", MissingExecution
+    )
+    args.golden = str(missing_golden)
+    assert cli.cmd_trace_replay(args, tmp_path) == 0
+    missing_report = json.loads(capsys.readouterr().out)
+    assert missing_report["result"]["clean"] is True
+    # Status is called only by _trace_replay_actual after the failed action, never before.
+    assert missing_ops == ["Start", "ScreenAction", "Status"]
+
+    # 3) Synthetic ID present on the live screen is kept verbatim.
+    synthetic_screen = {
+        **base_screen,
+        "actions": [
+            {
+                "id": "synthetic-action-id",
+                "label": "Custom",
+                "source": "subquestion_text",
+                "payload": payload,
+            }
+        ],
+    }
+    synthetic_trace = _trace(
+        TraceEntry(
+            1,
+            "start",
+            None,
+            {},
+            True,
+            synthetic_screen,
+            ScreenIdentity("id:intro", "explicit-id"),
+            screen_content(synthetic_screen),
+            intent="start",
+        ),
+        TraceEntry(
+            2,
+            "action",
+            None,
+            {},
+            True,
+            after,
+            ScreenIdentity("id:added", "explicit-id"),
+            screen_content(after),
+            intent="action",
+            target="synthetic-action-id",
+        ),
+    )
+    synthetic_golden = tmp_path / "synthetic-action.trace.jsonl"
+    write_trace(synthetic_golden, synthetic_trace)
+    synthetic_dispatched = []
+
+    class SyntheticExecution:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, operation):
+            from docassemble_simulator.execution import ScreenAction, Start, Status
+
+            if isinstance(operation, (Start, Status)):
+                return SimpleNamespace(ok=True, result=synthetic_screen, error=None)
+            if isinstance(operation, ScreenAction):
+                synthetic_dispatched.append(operation.action_id)
+                return SimpleNamespace(ok=True, result=after, error=None)
+            raise AssertionError(operation)
+
+    monkeypatch.setattr(
+        "docassemble_simulator.execution.InterviewExecution", SyntheticExecution
+    )
+    args.golden = str(synthetic_golden)
+    assert cli.cmd_trace_replay(args, tmp_path) == 0
+    capsys.readouterr()
+    assert synthetic_dispatched == ["synthetic-action-id"]

@@ -208,6 +208,61 @@ def _markdown_html(text: str) -> str:
     return markdown.reset().convert(text) if markdown is not None else text
 
 
+def action_id(
+    screen: dict,
+    source: str,
+    index: int,
+    payload_or_href,
+) -> str:
+    """Compute the deterministic 20-character identifier for one screen action."""
+    identity = json.dumps(
+        [
+            screen.get("question_name"),
+            screen.get("sought"),
+            screen.get("orig_sought"),
+            screen.get("interview"),
+            source,
+            index,
+            payload_or_href,
+        ],
+        sort_keys=True,
+    )
+    return hashlib.sha256(identity.encode()).hexdigest()[:20]
+
+
+def canonical_action_id(screen: dict | None, recorded_id: str) -> str | None:
+    """Recompute the payload-hashed action ID for a recorded screen action.
+
+    Traces recorded with simulator <= 26.12.2 hashed each link's raw ``href``,
+    while docassemble 1.10.25+ stashed-action support hashes the unwrapped
+    ``payload``. Because ``screen["actions"]`` preserves per-source link order
+    and decoded payloads, replay can compute the canonical ID without weakening
+    screen, source, index, or payload checks. Returns ``None`` if
+    ``recorded_id`` does not name a supported action on ``screen``.
+    """
+    if not isinstance(screen, dict):
+        return None
+    actions = screen.get("actions")
+    if not isinstance(actions, list):
+        return None
+    source_counts: dict[str, int] = {}
+    for action in actions:
+        if not isinstance(action, dict):
+            continue
+        source = action.get("source")
+        if not isinstance(source, str):
+            continue
+        index = source_counts.get(source, 0)
+        source_counts[source] = index + 1
+        if action.get("id") != recorded_id:
+            continue
+        payload = action.get("payload")
+        if not _valid_action_shape(payload):
+            return None
+        return action_id(screen, source, index, payload)
+    return None
+
+
 def screen_actions(screen: dict) -> list[dict]:
     """Return screen-local controls, preserving native wrappers and arguments."""
     sources = [(key, screen.get(key)) for key in ("question_text", "subquestion_text")]
@@ -226,20 +281,13 @@ def screen_actions(screen: dict) -> list[dict]:
         parser.feed(text)
         for index, (href, label) in enumerate(parser.links):
             payload, reason = _decode(href, screen.get("interview"), is_restricted)
-            identity = json.dumps(
-                [
-                    screen.get("question_name"),
-                    screen.get("sought"),
-                    screen.get("orig_sought"),
-                    screen.get("interview"),
+            action = {
+                "id": action_id(
+                    screen,
                     source,
                     index,
                     payload if payload is not None else href,
-                ],
-                sort_keys=True,
-            )
-            action = {
-                "id": hashlib.sha256(identity.encode()).hexdigest()[:20],
+                ),
                 "label": label,
                 "source": source,
             }
