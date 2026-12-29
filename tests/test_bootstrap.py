@@ -554,6 +554,76 @@ class TestBootstrapConfig:
         assert redis.scan() == (0, [])
         assert redis.hgetall("session:missing") == {}
 
+    def test_fake_redis_stashes_only_action_pre_keys_as_bytes(self, tmp_path):
+        from docassemble_simulator._runtime import FakeRedis
+
+        redis = FakeRedis()
+        # Outside an active operation, FakeRedis is strictly stateless.
+        assert redis.set("da:action_pre:outside", '{"action":"mark","arguments":{}}')
+        assert redis.get("da:action_pre:outside") is None
+
+        with SimulatorRuntime().activate(tmp_path):
+            assert redis.set(
+                name="da:action_pre:tok1",
+                value='{"action":"mark","arguments":{}}',
+                ex=60,
+            )
+            assert (
+                redis.get(name="da:action_pre:tok1")
+                == b'{"action":"mark","arguments":{}}'
+            )
+            assert redis.delete("da:action_pre:tok1")
+            assert redis.get("da:action_pre:tok1") is None
+
+            # Non-action keys stay stateless no-ops so unrelated server hooks do not leak state.
+            assert redis.set("da:other:key", "value")
+            assert redis.get("da:other:key") is None
+
+    def test_action_pre_stash_is_scoped_to_activation_and_isolated_from_r_user(
+        self, monkeypatch, tmp_path
+    ):
+        from docassemble_simulator._runtime import install_fake_redis
+
+        # Record cleanup in monkeypatch so install_fake_redis never leaks into sys.modules.
+        monkeypatch.setitem(sys.modules, "docassemble.webapp.daredis", object())
+        install_fake_redis()
+        daredis = sys.modules["docassemble.webapp.daredis"]
+
+        # Outside activation, even daredis.r stays stateless.
+        assert daredis.r.set("da:action_pre:outside", "outside-val")
+        assert daredis.r.get("da:action_pre:outside") is None
+
+        with SimulatorRuntime().activate(tmp_path):
+            assert daredis.r.set("da:action_pre:outer", "outer-val")
+            assert daredis.r.get("da:action_pre:outer") == b"outer-val"
+            # User-facing DARedis and ad-hoc connections remain completely stateless.
+            assert daredis.r_user.set("da:action_pre:user", "user-val")
+            assert daredis.r_user.get("da:action_pre:user") is None
+            assert daredis.r_user.get("da:action_pre:outer") is None
+            conn = daredis.get_redis_connection()
+            assert conn.set("da:action_pre:conn", "conn-val")
+            assert conn.get("da:action_pre:conn") is None
+
+            with SimulatorRuntime().activate(tmp_path / "nested"):
+                assert daredis.r.get("da:action_pre:outer") is None
+                assert daredis.r.set("da:action_pre:inner", "inner-val")
+                assert daredis.r.get("da:action_pre:inner") == b"inner-val"
+
+            assert daredis.r.get("da:action_pre:inner") is None
+            assert daredis.r.get("da:action_pre:outer") == b"outer-val"
+
+        # A subsequent operation starts with an empty stash (CLI vs. worker parity).
+        with SimulatorRuntime().activate(tmp_path):
+            assert daredis.r.get("da:action_pre:outer") is None
+
+    def test_default_config_text_matches_docassemble_defaults(self):
+        import yaml
+
+        from docassemble_simulator._runtime import DEFAULT_CONFIG_TEXT
+        from docassemble_simulator.config import DOCASSEMBLE_DEFAULTS
+
+        assert yaml.safe_load(DEFAULT_CONFIG_TEXT) == DOCASSEMBLE_DEFAULTS
+
     def test_prepare_environment_writes_effective_yaml(self, tmp_path, monkeypatch):
         target = tmp_path / ".simulator" / "config-effective.yml"
         with SimulatorRuntime().activate(

@@ -13,6 +13,7 @@ import time
 import warnings
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -56,18 +57,24 @@ def _family_probe_cmd():
     )
 
 
-def _query_family(interpreter, *, strict, env_var="") -> RuntimeProbe:
-    """Return MODERN/LEGACY for an interpreter, or UNKNOWN when lax."""
+@lru_cache(maxsize=8)
+def _run_family_probe(interpreter_path: str) -> tuple[int, str, str]:
     completed = subprocess.run(
-        [str(interpreter), "-c", _family_probe_cmd()],
+        [interpreter_path, "-c", _family_probe_cmd()],
         capture_output=True,
         text=True,
         check=False,
     )
-    if completed.returncode:
+    return completed.returncode, completed.stdout, completed.stderr
+
+
+def _query_family(interpreter, *, strict, env_var="") -> RuntimeProbe:
+    """Return MODERN/LEGACY for an interpreter, or UNKNOWN when lax."""
+    returncode, stdout, stderr = _run_family_probe(str(interpreter))
+    if returncode:
         if not strict:
             return UNKNOWN
-        message = (completed.stderr or completed.stdout).strip()
+        message = (stderr or stdout).strip()
         if env_var and os.environ.get(env_var):
             pytest.fail(
                 "the configured real-runtime interpreter cannot import the "
@@ -78,7 +85,7 @@ def _query_family(interpreter, *, strict, env_var="") -> RuntimeProbe:
         )
     return (
         RuntimeProbe.MODERN
-        if completed.stdout.strip() == RuntimeProbe.MODERN.value
+        if stdout.strip() == RuntimeProbe.MODERN.value
         else RuntimeProbe.LEGACY
     )
 
@@ -992,10 +999,11 @@ def worker_journey():
             journey.close()
 
 
-def _assemblyline_available(interpreter) -> bool:
+@lru_cache(maxsize=8)
+def _assemblyline_available_for_path(interpreter_path: str) -> bool:
     completed = subprocess.run(
         [
-            str(interpreter),
+            interpreter_path,
             "-c",
             (
                 "import importlib.metadata as m; "
@@ -1008,6 +1016,10 @@ def _assemblyline_available(interpreter) -> bool:
         check=False,
     )
     return completed.returncode == 0
+
+
+def _assemblyline_available(interpreter) -> bool:
+    return _assemblyline_available_for_path(str(interpreter))
 
 
 def _module_file(interpreter, module_name) -> Path:
@@ -1392,7 +1404,9 @@ def test_worker_journey_fails_a_death_it_cannot_excuse(
         journey.close()
 
 
-def test_catalog_duplicate_relationships_across_families(family_python, real_workspace):
+def test_catalog_duplicate_relationships_across_families(
+    family_python, real_workspace, worker_journey
+):
     case = family_python
     label, interpreter = case.label, case.interpreter
     root = real_workspace
@@ -1460,15 +1474,14 @@ def test_catalog_duplicate_relationships_across_families(family_python, real_wor
         "  - Value: target_value\n"
     )
 
-    checked = _run(
-        interpreter,
-        root,
-        "check",
-        "--interview",
-        "id-check-target.yml",
-        stderr_contains="warning: reference in a supersedes",
+    journey = worker_journey(
+        interpreter, root, interview="id-check-target.yml", family=case.probe
     )
+    journey.allow_stderr("warning: reference in a supersedes")
+
+    checked = journey.request("check")
     assert checked["ok"], label
+    journey.wait_for_stderr("warning: reference in a supersedes")
     result = checked["result"]
     reports = result["duplicate_ids"]
     assert result["totals"]["duplicate_ids"] == 3, label
@@ -1492,16 +1505,8 @@ def test_catalog_duplicate_relationships_across_families(family_python, real_wor
     ], label
     assert not any(item["id"] == "unique-id" for item in reports), label
 
-    strict = _run(
-        interpreter,
-        root,
-        "check",
-        "--strict",
-        "--interview",
-        "id-check-target.yml",
-        expected_code=2,
-        stderr_contains="warning: reference in a supersedes",
-    )
+    strict = journey.request("check", strict=True)
+    assert not strict["ok"], (label, strict)
     assert strict["error"]["kind"] == "duplicate-id", label
     assert strict["error"]["details"]["totals"]["duplicate_ids"] == 3, label
 
@@ -1541,46 +1546,29 @@ def test_minimal_start_answer_contract_across_families(family_python, real_works
 
 
 def test_resolution_explanation_is_runtime_ordered_and_read_only(
-    family_python, real_workspace
+    family_python, real_workspace, worker_journey
 ):
     case = family_python
     label, interpreter = case.label, case.interpreter
     root = real_workspace
     _assert_family_interpreter(case)
-
-    static = _run(
-        interpreter,
-        root,
-        "why",
-        "resolution_value",
-        "--interview",
-        "resolution.yml",
+    journey = worker_journey(
+        interpreter, root, interview="resolution.yml", family=case.probe
     )
+
+    static = journey.request("why", variable="resolution_value")
     assert static["ok"], label
     assert static["result"]["session_state"] == "not saved", label
     assert static["result"]["candidates"][0]["winner"] is True, label
     assert static["result"]["candidates"][0]["language"] in {"en", "*"}, label
 
-    started = _run(
-        interpreter,
-        root,
-        "start",
-        "--interview",
-        "resolution.yml",
-    )
+    started = journey.start()
     assert started["ok"], label
     assert started["result"]["kind"] == "question", started
     assert started["result"]["question_text"] == "Helper-backed candidate", label
     session = next((root / ".simulator" / "sessions").glob("*.pkl"))
     before = session.read_bytes()
-    prepared = _run(
-        interpreter,
-        root,
-        "why",
-        "resolution_value",
-        "--interview",
-        "resolution.yml",
-    )
+    prepared = journey.request("why", variable="resolution_value")
     assert prepared["ok"], label
     report = prepared["result"]
     assert report["session_state"] == "saved", label
@@ -1590,46 +1578,28 @@ def test_resolution_explanation_is_runtime_ordered_and_read_only(
     assert by_id["resolution-fallback"]["live"] is True, label
     assert report["conflict"] is True, label
     assert report["winner"]["provenance"]["source_file"], label
-    strict = _run(
-        interpreter,
-        root,
-        "why",
-        "resolution_value",
-        "--interview",
-        "resolution.yml",
-        "--strict",
-        expected_code=2,
-    )
+    strict = journey.request("why", variable="resolution_value", strict=True)
+    assert not strict["ok"], (label, strict)
     assert strict["error"]["kind"] == "resolution-conflict", label
     assert session.read_bytes() == before, label
 
 
 def test_unknown_resolution_overlap_is_conservative_across_families(
-    family_python, real_workspace
+    family_python, real_workspace, worker_journey
 ):
     case = family_python
     label, interpreter = case.label, case.interpreter
     root = real_workspace
     _assert_family_interpreter(case)
-
-    static = _run(
-        interpreter,
-        root,
-        "why",
-        "unresolved_resolution_value",
-        "--interview",
-        "resolution-unknown.yml",
+    journey = worker_journey(
+        interpreter, root, interview="resolution-unknown.yml", family=case.probe
     )
+
+    static = journey.request("why", variable="unresolved_resolution_value")
     assert static["ok"], label
     assert static["result"]["session_state"] == "not saved", label
 
-    started = _run(
-        interpreter,
-        root,
-        "start",
-        "--interview",
-        "resolution-unknown.yml",
-    )
+    started = journey.start()
     assert started["ok"], label
     assert started["result"]["question_text"] == "Resolution seed", label
     session = next(
@@ -1638,14 +1608,7 @@ def test_unknown_resolution_overlap_is_conservative_across_families(
         if "resolution-unknown" in path.name
     )
     before = session.read_bytes()
-    prepared = _run(
-        interpreter,
-        root,
-        "why",
-        "unresolved_resolution_value",
-        "--interview",
-        "resolution-unknown.yml",
-    )
+    prepared = journey.request("why", variable="unresolved_resolution_value")
     assert prepared["ok"], label
     report = prepared["result"]
     assert report["conflict"] is True, label
@@ -1656,16 +1619,8 @@ def test_unknown_resolution_overlap_is_conservative_across_families(
     assert all(
         "NameError" in candidate["guard_error"] for candidate in report["candidates"]
     ), label
-    strict = _run(
-        interpreter,
-        root,
-        "why",
-        "unresolved_resolution_value",
-        "--interview",
-        "resolution-unknown.yml",
-        "--strict",
-        expected_code=2,
-    )
+    strict = journey.request("why", variable="unresolved_resolution_value", strict=True)
+    assert not strict["ok"], (label, strict)
     assert strict["error"]["kind"] == "resolution-conflict", label
     assert session.read_bytes() == before, label
 
@@ -2327,7 +2282,7 @@ def test_foreground_background_action_contract_across_families(
 
 
 def test_real_runtime_rehydrates_helpers_for_every_render_source(
-    family_python, real_workspace
+    family_python, real_workspace, worker_journey
 ):
     case = family_python
     label, interpreter = case.label, case.interpreter
@@ -2338,50 +2293,38 @@ def test_real_runtime_rehydrates_helpers_for_every_render_source(
     fixture = root / "fixture.docx"
     from_snapshot = root / "snapshot.docx"
     saved = root / "saved.docx"
+    journey = worker_journey(interpreter, root, family=case.probe)
 
-    assert _run(
-        interpreter,
-        root,
+    assert journey.request(
         "render",
-        "helpers.docx",
-        "--fresh",
-        "--no-assemble",
-        "--save-snapshot",
-        str(snapshot),
-        "--output",
-        str(fresh),
+        template="helpers.docx",
+        source="fresh",
+        no_assemble=True,
+        save_snapshot=str(snapshot),
+        output=str(fresh),
     )["ok"], label
     assert not list((root / ".simulator" / "sessions").glob("*.pkl")), label
-    assert _run(
-        interpreter,
-        root,
+    assert journey.request(
         "render",
-        "helpers.docx",
-        "--fixture",
-        str(root / "fixture.py"),
-        "--output",
-        str(fixture),
+        template="helpers.docx",
+        source="fixture",
+        path=str(root / "fixture.py"),
+        output=str(fixture),
     )["ok"], label
-    assert _run(
-        interpreter,
-        root,
+    assert journey.request(
         "render",
-        "helpers.docx",
-        "--snapshot",
-        str(snapshot),
-        "--no-assemble",
-        "--output",
-        str(from_snapshot),
+        template="helpers.docx",
+        source="snapshot",
+        path=str(snapshot),
+        no_assemble=True,
+        output=str(from_snapshot),
     )["ok"], label
-    assert _run(interpreter, root, "start")["ok"], label
-    assert _run(
-        interpreter,
-        root,
+    assert journey.start()["ok"], label
+    assert journey.request(
         "render",
-        "helpers.docx",
-        "--no-assemble",
-        "--output",
-        str(saved),
+        template="helpers.docx",
+        no_assemble=True,
+        output=str(saved),
     )["ok"], label
 
     for artifact in (fresh, fixture, from_snapshot, saved):
@@ -2687,18 +2630,15 @@ def test_demo_package_compiles_with_all_includes(real_python):
 
 
 def test_generated_attachment_has_durable_local_uri_and_manifest(
-    family_python, real_workspace
+    family_python, real_workspace, worker_journey
 ):
     case = family_python
     label, interpreter = case.label, case.interpreter
     _assert_family_interpreter(case)
-    payload = _run(
-        interpreter,
-        real_workspace,
-        "start",
-        "--interview",
-        "download.yml",
+    journey = worker_journey(
+        interpreter, real_workspace, interview="download.yml", family=case.probe
     )
+    payload = journey.start()
 
     assert payload["ok"], label
     assert 'href="None"' not in payload["result"]["subquestion_text"], label
@@ -2713,18 +2653,14 @@ def test_generated_attachment_has_durable_local_uri_and_manifest(
     index = real_workspace / ".simulator" / "files" / "index.json"
     assert index.is_file(), label
 
-    refreshed = _run(
-        interpreter,
-        real_workspace,
-        "refresh",
-        "--interview",
-        "download.yml",
-    )
+    refreshed = journey.refresh()
     assert refreshed["ok"], label
     assert refreshed["attachments"][0]["uri"] == attachment["uri"], label
 
 
-def test_assemblyline_bundle_pdf_requests_skip_to_docx(family_python, real_workspace):
+def test_assemblyline_bundle_pdf_requests_skip_to_docx(
+    family_python, real_workspace, worker_journey
+):
     """A PDF bundle request produces DOCX artifacts instead of stalling.
 
     The interview asks AssemblyLine's ``create_downloads`` background event for
@@ -2738,51 +2674,25 @@ def test_assemblyline_bundle_pdf_requests_skip_to_docx(family_python, real_works
         pytest.skip(f"AssemblyLine is not provisioned for {label}")
     _assert_family_interpreter(case)
     root = real_workspace
-
-    started = _run(interpreter, root, "start", "--interview", "al-bundle.yml")
-    assert started["ok"], label
-    answered = _run(
-        interpreter,
-        root,
-        "answer",
-        "bundle_user_name=Simulator",
-        "--interview",
-        "al-bundle.yml",
-        "--full-seek-diagnostics",
+    journey = worker_journey(
+        interpreter, root, interview="al-bundle.yml", family=case.probe
     )
+
+    started = journey.start()
+    assert started["ok"], label
+    answered = journey.answer("bundle_user_name=Simulator")
     assert answered["ok"], label
     assert answered["result"]["kind"] == "question", label
     assert any(
         item["kind"] == "pdf-skip" for item in answered.get("diagnostics", [])
     ), label
 
-    ready = _run(
-        interpreter,
-        root,
-        "eval",
-        "test_bundle.generate_downloads_task.ready()",
-        "--interview",
-        "al-bundle.yml",
-    )
+    ready = journey.evaluate("test_bundle.generate_downloads_task.ready()")
     assert ready["result"]["value"] == "True", label
-    failed = _run(
-        interpreter,
-        root,
-        "eval",
-        "test_bundle.generate_downloads_task.failed()",
-        "--interview",
-        "al-bundle.yml",
-    )
+    failed = journey.evaluate("test_bundle.generate_downloads_task.failed()")
     assert failed["result"]["value"] == "False", label
 
-    done = _run(
-        interpreter,
-        root,
-        "answer",
-        "bundle_task_ready=True",
-        "--interview",
-        "al-bundle.yml",
-    )
+    done = journey.answer("bundle_task_ready=True")
     assert done["ok"], label
     html = done["result"]["subquestion_text"]
     assert "file://" in html, label
@@ -2797,7 +2707,7 @@ def test_assemblyline_bundle_pdf_requests_skip_to_docx(family_python, real_works
 
 
 def test_checkbox_group_submission_defines_unselected_choices(
-    family_python, real_workspace
+    family_python, real_workspace, worker_journey
 ):
     """A browser posts every checkbox choice, so an omitted one is False (#54).
 
@@ -2824,19 +2734,15 @@ def test_checkbox_group_submission_defines_unselected_choices(
         "mandatory: True\n"
         "question: ${ 'benefits is false' if topics['benefits'] is False else 'wrong' }\n"
     )
+    journey = worker_journey(
+        interpreter, root, interview="checkbox-group.yml", family=case.probe
+    )
 
-    started = _run(interpreter, root, "start", "--interview", "checkbox-group.yml")
+    started = journey.start()
     assert started["ok"], label
     assert started["result"]["question_text"] == "Topics", (label, started)
 
-    answered = _run(
-        interpreter,
-        root,
-        "answer",
-        'topics={"housing":true}',
-        "--interview",
-        "checkbox-group.yml",
-    )
+    answered = journey.answer('topics={"housing":true}')
     assert answered["ok"], (label, answered)
     assert answered["result"]["question_text"] == "benefits is false", (
         label,
@@ -2844,7 +2750,9 @@ def test_checkbox_group_submission_defines_unselected_choices(
     )
 
 
-def test_review_continue_button_field_is_answerable(family_python, real_workspace):
+def test_review_continue_button_field_is_answerable(
+    family_python, real_workspace, worker_journey
+):
     """A review's continue button is the browser's ``True`` submission (#55)."""
     case = family_python
     label, interpreter = case.label, case.interpreter
@@ -2872,19 +2780,15 @@ def test_review_continue_button_field_is_answerable(family_python, real_workspac
         "subquestion: |\n"
         "  Reached the next screen.\n"
     )
+    journey = worker_journey(
+        interpreter, root, interview="review-continue.yml", family=case.probe
+    )
 
-    started = _run(interpreter, root, "start", "--interview", "review-continue.yml")
+    started = journey.start()
     assert started["ok"], label
     assert started["result"]["question_name"] == "ID intro", (label, started)
 
-    review = _run(
-        interpreter,
-        root,
-        "answer",
-        "user_name=Alice",
-        "--interview",
-        "review-continue.yml",
-    )
+    review = journey.answer("user_name=Alice")
     assert review["ok"], (label, review)
     assert review["result"]["question_type"] == "review", (label, review)
     continue_fields = [
@@ -2902,43 +2806,22 @@ def test_review_continue_button_field_is_answerable(family_python, real_workspac
         }
     ], (label, review["result"]["fields"])
 
-    done = _run(
-        interpreter,
-        root,
-        "answer",
-        "review_ok=True",
-        "--interview",
-        "review-continue.yml",
-    )
+    done = journey.answer("review_ok=True")
     assert done["ok"], (label, done)
     assert done["result"]["question_text"] == "Done", (label, done["result"])
 
     # ``--defaults`` presses Continue like the browser's button would.
-    restarted = _run(interpreter, root, "start", "--interview", "review-continue.yml")
+    restarted = journey.start()
     assert restarted["ok"], label
-    answered = _run(
-        interpreter,
-        root,
-        "answer",
-        "user_name=Alice",
-        "--interview",
-        "review-continue.yml",
-    )
+    answered = journey.answer("user_name=Alice")
     assert answered["ok"], (label, answered)
-    defaults = _run(
-        interpreter,
-        root,
-        "answer",
-        "--defaults",
-        "--interview",
-        "review-continue.yml",
-    )
+    defaults = journey.answer(defaults=True)
     assert defaults["ok"], (label, defaults)
     assert defaults["result"]["question_text"] == "Done", (label, defaults["result"])
 
 
 def test_fields_continue_button_submits_framework_consent(
-    family_python, real_workspace
+    family_python, real_workspace, worker_journey
 ):
     """Whole-screen submission presses Continue; partial input does not (#59)."""
     case = family_python
@@ -2967,11 +2850,11 @@ def test_fields_continue_button_submits_framework_consent(
         "mandatory: True\n"
         "question: Done\n"
     )
+    journey = worker_journey(
+        interpreter, root, interview="consent-continue.yml", family=case.probe
+    )
 
-    def run(*args):
-        return _run(interpreter, root, *args, "--interview", "consent-continue.yml")
-
-    started = run("start")
+    started = journey.start()
     assert started["ok"], (label, started)
     assert started["result"]["fields"][-1] == {
         "variable": "consent_ok",
@@ -2981,102 +2864,78 @@ def test_fields_continue_button_submits_framework_consent(
         "example": "consent_ok=True",
     }, (label, started)
 
-    partial = run("answer", "consent=true", "--partial")
+    partial = journey.answer("consent=true", partial=True)
     assert partial["ok"], (label, partial)
     assert partial["result"]["question_text"] == "Consent", (label, partial)
-    undefined = run("eval", "'consent_ok' in locals()")
+    undefined = journey.evaluate("'consent_ok' in locals()")
     assert undefined["ok"], (label, undefined)
     assert undefined["result"]["value"] == "False", (label, undefined)
-    explicit = run("answer", "consent_ok=true")
+    explicit = journey.answer("consent_ok=true")
     assert explicit["ok"], (label, explicit)
     assert explicit["result"]["question_text"] == "Done", (label, explicit)
 
-    assert run("start")["ok"], label
-    ordinary = run("answer", "consent=true")
+    assert journey.start()["ok"], label
+    ordinary = journey.answer("consent=true")
     assert ordinary["ok"], (label, ordinary)
     assert ordinary["result"]["question_text"] == "Done", (label, ordinary)
 
-    assert run("start")["ok"], label
-    defaults = run("answer", "--defaults")
+    assert journey.start()["ok"], label
+    defaults = journey.answer(defaults=True)
     assert defaults["ok"], (label, defaults)
     assert defaults["result"]["question_text"] == "Done", (label, defaults)
 
 
 def test_real_date_answer_formats_and_rejections_roll_back(
-    family_python, real_workspace
+    family_python, real_workspace, worker_journey
 ):
     case = family_python
     label, interpreter = case.label, case.interpreter
     _assert_family_interpreter(case)
     root = real_workspace
-    assert _run(interpreter, root, "start")["ok"], label
+    journey = worker_journey(interpreter, root, family=case.probe)
+    assert journey.start()["ok"], label
     session = next((root / ".simulator" / "sessions").glob("*.pkl"))
     before = session.read_bytes()
 
-    rejected = _run(
-        interpreter,
-        root,
-        "answer",
-        "filing_date=2026-02-30",
-        "caption=changed",
-        expected_code=2,
-    )
+    rejected = journey.answer("filing_date=2026-02-30", "caption=changed")
+    assert not rejected["ok"], (label, rejected)
     assert rejected["error"]["kind"] == "answer-input", label
     assert session.read_bytes() == before, label
 
-    accepted = _run(
-        interpreter,
-        root,
-        "answer",
-        "filing_date=2026-08-26",
-        "caption=2026-08-26",
-    )
+    accepted = journey.answer("filing_date=2026-08-26", "caption=2026-08-26")
     assert accepted["ok"], label
     assert (
-        _run(interpreter, root, "eval", "type(filing_date).__name__")["result"]["value"]
+        journey.evaluate("type(filing_date).__name__")["result"]["value"]
         == "'DADateTime'"
     ), label
     assert (
-        _run(interpreter, root, "eval", "filing_date.format('MM/dd/yyyy')")["result"][
-            "value"
-        ]
+        journey.evaluate("filing_date.format('MM/dd/yyyy')")["result"]["value"]
         == "'08/26/2026'"
     ), label
-    assert (
-        _run(interpreter, root, "eval", "type(caption).__name__")["result"]["value"]
-        == "'str'"
-    ), label
+    assert journey.evaluate("type(caption).__name__")["result"]["value"] == "'str'", (
+        label
+    )
 
     artifact = root / "date.docx"
-    assert _run(
-        interpreter,
-        root,
+    assert journey.request(
         "render",
-        "date.docx",
-        "--no-assemble",
-        "--output",
-        str(artifact),
+        template="date.docx",
+        no_assemble=True,
+        output=str(artifact),
     )["ok"], label
     xml = _document_xml(artifact)
     assert "08/26/2026" in xml, label
     assert "2026-08-26" in xml, label
 
-    assert _run(interpreter, root, "start")["ok"], label
-    assert _run(
-        interpreter,
-        root,
-        "answer",
-        "--code",
-        "filing_date='2026-08-26'",
-    )["ok"], label
+    assert journey.start()["ok"], label
+    assert journey.answer("filing_date='2026-08-26'", code=True)["ok"], label
     assert (
-        _run(interpreter, root, "eval", "type(filing_date).__name__")["result"]["value"]
-        == "'str'"
+        journey.evaluate("type(filing_date).__name__")["result"]["value"] == "'str'"
     ), label
 
 
 def test_assemblyline_birthdate_metadata_compiles_and_starts(
-    family_python, assemblyline_workspace
+    family_python, assemblyline_workspace, worker_journey
 ):
     case = family_python
     label, interpreter = case.label, case.interpreter
@@ -3084,12 +2943,15 @@ def test_assemblyline_birthdate_metadata_compiles_and_starts(
         pytest.skip(f"AssemblyLine is not provisioned for {label}")
     root = assemblyline_workspace
     _assert_family_interpreter(case)
+    journey = worker_journey(
+        interpreter, root, interview="birthdate.yml", family=case.probe
+    )
 
-    checked = _run(interpreter, root, "check", "--interview", "birthdate.yml")
+    checked = journey.request("check")
     assert checked["ok"], label
     assert checked["result"]["failures"] == 0, label
 
-    questions = _run(interpreter, root, "questions", "--interview", "birthdate.yml")
+    questions = journey.request("questions")
     assert questions["ok"], label
     variables = [
         block["variables"]
@@ -3098,21 +2960,21 @@ def test_assemblyline_birthdate_metadata_compiles_and_starts(
     ]
     assert ["simulator_probe_birthdate"] in variables, label
 
-    indexed = _run(interpreter, root, "index", "--interview", "birthdate.yml")
+    indexed = journey.request("index")
     assert indexed["ok"], label
     assert "simulator_probe_birthdate" in indexed["result"]["index"], label
 
     sessions = root / ".simulator" / "sessions"
     assert not sessions.exists() or not list(sessions.glob("*.pkl")), label
 
-    started = _run(interpreter, root, "start", "--interview", "birthdate.yml")
+    started = journey.start()
     assert started["ok"], label
     screen = started["result"]
     assert screen["kind"] == "question", label
     assert screen["fields"][0]["type"] == "BirthDate", label
     assert screen["fields"][0]["variable"] == "simulator_probe_birthdate", label
 
-    info = _run(interpreter, root, "info")
+    info = journey.request("info")
     report = info["result"]["runtime_compatibility"]
     assert report["assemblyline_installed"] is True, label
     assert report["tested_matrix"], label
@@ -3120,20 +2982,30 @@ def test_assemblyline_birthdate_metadata_compiles_and_starts(
 
 
 def test_assemblyline_backed_target_and_baseline_compile(
-    family_python, assemblyline_workspace
+    family_python, assemblyline_workspace, worker_journey
 ):
     case = family_python
     label, interpreter = case.label, case.interpreter
     if not _assemblyline_available(interpreter):
         pytest.skip(f"AssemblyLine is not provisioned for {label}")
     root = assemblyline_workspace
+    journey = worker_journey(interpreter, root, interview="main.yml", family=case.probe)
 
-    target = _run(interpreter, root, "check", "--interview", "main.yml")
+    target = journey.request("check")
     assert target["ok"], label
     assert target["result"]["failures"] == 0, label
     # The include must actually contribute the baseline questions; a bare
     # target file alone would compile with a handful of blocks.
     assert target["result"]["results"][0]["blocks"] > 100, label
+
+    # Default configuration must not miss the PostgreSQL-backed AssemblyLine
+    # session metadata write: a fresh start reaches the target screen with no
+    # database configured at all.
+    started = journey.start()
+    assert started["ok"], label
+    screen = started["result"]
+    assert screen["kind"] == "question", label
+    assert screen["question_text"] == "AssemblyLine-backed target start", label
 
     baseline = _run(
         interpreter,
@@ -3145,18 +3017,9 @@ def test_assemblyline_backed_target_and_baseline_compile(
     assert baseline["ok"], label
     assert baseline["result"]["failures"] == 0, label
 
-    # Default configuration must not miss the PostgreSQL-backed AssemblyLine
-    # session metadata write: a fresh start reaches the target screen with no
-    # database configured at all.
-    started = _run(interpreter, root, "start", "--interview", "main.yml")
-    assert started["ok"], label
-    screen = started["result"]
-    assert screen["kind"] == "question", label
-    assert screen["question_text"] == "AssemblyLine-backed target start", label
-
 
 def test_compatibility_checks_do_not_mutate_packages_or_sessions(
-    family_python, assemblyline_workspace
+    family_python, assemblyline_workspace, worker_journey
 ):
     case = family_python
     label, interpreter = case.label, case.interpreter
@@ -3168,12 +3031,11 @@ def test_compatibility_checks_do_not_mutate_packages_or_sessions(
     toolbox_file = _module_file(interpreter, "docassemble.ALToolbox.ThreePartsDate")
     toolbox_before = toolbox_file.read_bytes()
 
-    for arguments in (
-        ("check", "--interview", "birthdate.yml"),
-        ("questions", "--interview", "birthdate.yml"),
-        ("index", "--interview", "birthdate.yml"),
-    ):
-        assert _run(interpreter, root, *arguments)["ok"], label
+    journey = worker_journey(
+        interpreter, root, interview="birthdate.yml", family=case.probe
+    )
+    for operation in ("check", "questions", "index"):
+        assert journey.request(operation)["ok"], label
 
     assert (repository / "uv.lock").read_bytes() == lock_before, label
     assert toolbox_file.read_bytes() == toolbox_before, label
@@ -4977,11 +4839,11 @@ code: |
         assert selected.ok, selected.error
         assert selected.result["question_text"] == "Selection complete"
         assert runner.evaluate("selected_trust.entity").result["value"] == "'trust'"
+        replay = runner.request("trace-replay", golden=str(trace))
+        assert replay.ok, replay.payload
     entries = load_trace(trace).entries
     assert entries[1].intent == "action"
     assert entries[1].target == actions[0]["id"]
-    replay = _run(interpreter, root, "--offline", "trace", "replay", str(trace))
-    assert replay["ok"], replay
 
 
 def test_table_row_actions_across_families(family_python, real_workspace, monkeypatch):
@@ -5064,37 +4926,6 @@ code: |
         "0",
     )
     assert deleted["result"]["row_actions"] == [{"kind": "add", "target": "people"}]
-    assert (
-        _run(
-            interpreter,
-            root,
-            "--interview",
-            "row_actions.yml",
-            "eval",
-            "len(people.elements)",
-        )["result"]["value"]
-        == "0"
-    )
-    saved = _run(interpreter, root, "--interview", "row_actions.yml", "status")[
-        "result"
-    ]
-    rejected = _run(
-        interpreter,
-        root,
-        "--interview",
-        "row_actions.yml",
-        "row-action",
-        "delete",
-        "people",
-        "--row",
-        "0",
-        expected_code=2,
-    )
-    assert rejected["error"]["kind"] == "answer-input"
-    assert (
-        _run(interpreter, root, "--interview", "row_actions.yml", "status")["result"]
-        == saved
-    )
 
     with SimulatorRunner(
         root,
@@ -5118,8 +4949,11 @@ code: |
         assert _clean_table_row_payload(
             runner.row_action("delete", "people", row=0).result
         ) == _clean_table_row_payload(deleted["result"])
+        assert runner.evaluate("len(people.elements)").result["value"] == "0"
         before = runner.status().result
-        assert not runner.row_action("delete", "people", row=0).ok
+        rejected = runner.row_action("delete", "people", row=0)
+        assert not rejected.ok
+        assert rejected.error["kind"] == "answer-input"
         assert runner.status().result == before
 
 
@@ -5184,7 +5018,7 @@ def test_answer_submission_time_show_if_chain_across_families(
 
 @pytest.mark.parametrize("datatype", ["ThreePartsDate", "BirthDate"])
 def test_custom_datatype_plain_answer_across_families(
-    family_python, real_workspace, datatype
+    family_python, real_workspace, worker_journey, datatype
 ):
     case = family_python
     label, interpreter = case.label, case.interpreter
@@ -5202,36 +5036,24 @@ def test_custom_datatype_plain_answer_across_families(
         "---\nmandatory: True\nquestion: Date accepted\n"
         "subquestion: ${ custom_date.format('yyyy-MM-dd') }\n"
     )
-    started = _run(interpreter, root, "start", "--interview", "custom-date.yml")
-    assert started["ok"], label
-    rejected = _run(
-        interpreter,
-        root,
-        "answer",
-        "custom_date=not-a-date",
-        "--interview",
-        "custom-date.yml",
-        expected_code=2,
+    journey = worker_journey(
+        interpreter, root, interview="custom-date.yml", family=case.probe
     )
+    started = journey.start()
+    assert started["ok"], label
+    rejected = journey.answer("custom_date=not-a-date")
     assert not rejected["ok"], label
     assert rejected["error"]["kind"] == "validation", label
     assert "custom_date" in json.dumps(rejected["error"]), label
     assert "validation code crashed" not in json.dumps(rejected["error"]), label
-    accepted = _run(
-        interpreter,
-        root,
-        "answer",
-        "custom_date=01/02/2020",
-        "--interview",
-        "custom-date.yml",
-    )
+    accepted = journey.answer("custom_date=01/02/2020")
     assert accepted["ok"], label
     assert accepted["result"]["question_text"] == "Date accepted", label
     assert "2020-01-02" in accepted["result"]["subquestion_text"], label
 
 
 def test_generic_fields_code_address_describes_and_accepts_sub_fields(
-    family_python, real_workspace
+    family_python, real_workspace, worker_journey
 ):
     case = family_python
     label, interpreter = case.label, case.interpreter
@@ -5254,7 +5076,10 @@ def test_generic_fields_code_address_describes_and_accepts_sub_fields(
         "  - code: x.address_fields(country_code='US', default_state='MA', show_county=True)\n"
         "---\nquestion: Done\nfield: address_done\n"
     )
-    started = _run(interpreter, root, "start", "--interview", "fields-code-address.yml")
+    journey = worker_journey(
+        interpreter, root, interview="fields-code-address.yml", family=case.probe
+    )
+    started = journey.start()
     assert started["ok"], (label, started)
     screen = started["result"]
     assert screen["dynamic_fields"] is False, (label, screen)
@@ -5278,18 +5103,13 @@ def test_generic_fields_code_address_describes_and_accepts_sub_fields(
         label,
         fields,
     )
-    answered = _run(
-        interpreter,
-        root,
-        "answer",
+    answered = journey.answer(
         "home.address=123 Main St",
         "home.unit=2",
         "home.city=Boston",
         "home.state=MA",
         "home.zip=02108",
         "home.county=Suffolk",
-        "--interview",
-        "fields-code-address.yml",
     )
     assert answered["ok"], (label, answered)
     assert answered["result"]["fields"][0]["variable"] == "address_done", (
@@ -5299,7 +5119,7 @@ def test_generic_fields_code_address_describes_and_accepts_sub_fields(
 
 
 def test_browser_constraints_and_authored_validation_across_families(
-    family_python, real_workspace
+    family_python, real_workspace, worker_journey
 ):
     case = family_python
     _assert_family_interpreter(case)
@@ -5315,18 +5135,12 @@ def test_browser_constraints_and_authored_validation_across_families(
         "validation code: |\n  if label == 'NO':\n    validation_error('Authored rejection')\n"
         "---\nmandatory: True\nquestion: Done\n"
     )
+    journey = worker_journey(
+        case.interpreter, root, interview="constraints.yml", family=case.probe
+    )
 
-    def run(*arguments, expected_code=0):
-        return _run(
-            case.interpreter,
-            root,
-            *arguments,
-            "--interview",
-            "constraints.yml",
-            expected_code=expected_code,
-        )
-
-    started = run("start")
+    started = journey.start()
+    assert started["ok"], (case.label, started)
     fields = started["result"]["fields"]
     assert fields[0]["constraints"] == {"min": 2, "max": 10, "step": 2}, case.label
     assert fields[1]["constraints"] == {"minlength": 2, "maxlength": 4}, case.label
@@ -5337,26 +5151,26 @@ def test_browser_constraints_and_authored_validation_across_families(
         (2, "A", "minlength"),
         (2, "ABCDE", "maxlength"),
     ]:
-        for flags in [(), ("--no-validate",)]:
-            rejected = run(
-                "answer", f"amount={amount}", f"label={label}", *flags, expected_code=2
-            )
+        for options in ({}, {"no_validate": True}):
+            rejected = journey.answer(f"amount={amount}", f"label={label}", **options)
+            assert not rejected["ok"], (case.label, rejected)
             assert rejected["error"]["kind"] == "validation", (case.label, rejected)
             variable = "label" if "length" in constraint else "amount"
             assert any(
                 variable in error and constraint in error
                 for error in rejected["error"]["details"]["errors"]
             ), rejected
-    authored = run("answer", "amount=2", "label=NO", expected_code=2)
+    authored = journey.answer("amount=2", "label=NO")
+    assert not authored["ok"], (case.label, authored)
     assert authored["error"]["details"]["errors"] == ["Authored rejection"], authored
-    assert run("answer", "amount=2", "label=NO", "--no-validate")["ok"]
+    assert journey.answer("amount=2", "label=NO", no_validate=True)["ok"]
     for amount, label in [(2, "AB"), (10, "ABCD")]:
-        run("start")
-        assert run("answer", f"amount={amount}", f"label={label}")["ok"]
+        assert journey.start()["ok"]
+        assert journey.answer(f"amount={amount}", f"label={label}")["ok"]
     # No authored range/length check: permissive partial submission exposes the
     # interview gap that the browser-shaped path above prevents.
-    run("start")
-    assert run("answer", "amount=11", "label=ABCDE", "--partial")["ok"]
+    assert journey.start()["ok"]
+    assert journey.answer("amount=11", "label=ABCDE", partial=True)["ok"]
 
 
 def test_compile_warning_is_attributed_once_across_worker_operations(
@@ -5499,49 +5313,6 @@ def test_edit_and_nested_row_actions_across_families(
     child_edit = run("row-action", "edit", "children", "--row", "0")["result"]
     assert child_edit["question_text"] == "Edit child"
     assert child_edit["orig_sought"] == "children[0].name.first"
-    pending = run(
-        "eval",
-        "[(item['action'], item['arguments']) for item in _internal['event_stack']['dasimulator']]",
-    )["result"]["value"]
-    rejected_answer = run("answer", "children[0].name.first=", expected_code=2)
-    assert rejected_answer["error"]["kind"] == "validation"
-    assert (
-        run(
-            "eval",
-            "[(item['action'], item['arguments']) for item in _internal['event_stack']['dasimulator']]",
-        )["result"]["value"]
-        == pending
-    )
-    assert run("status")["result"] == child_edit
-    assert (
-        run("answer", "children[0].name.first=Grace")["result"]["question_text"]
-        == "Review family"
-    )
-    added = run("row-action", "add", "children[0].grandchildren")["result"]
-    assert added["question_text"] == "Edit grandchild"
-    assert added["orig_sought"] == "children[0].grandchildren[0].name.first"
-    reviewed = run("answer", "children[0].grandchildren[0].name.first=Lin")["result"]
-    assert {
-        "kind": "edit",
-        "target": "children[0].grandchildren",
-        "row": 0,
-    } in reviewed["row_actions"]
-    edited = run("row-action", "edit", "children[0].grandchildren", "--row", "0")[
-        "result"
-    ]
-    assert edited["question_text"] == "Edit grandchild"
-    assert edited["orig_sought"] == "children[0].grandchildren[0].name.first"
-    run("answer", "children[0].grandchildren[0].name.first=Lee")
-    saved = run("status")["result"]
-    rejected = run(
-        "row-action", "edit", "children[0].grandchildren", "--row", "1", expected_code=2
-    )
-    assert rejected["error"]["kind"] == "answer-input"
-    assert run("status")["result"] == saved
-    assert (
-        run("eval", "children[0].grandchildren[0].name.first")["result"]["value"]
-        == "'Lee'"
-    )
 
     def screen_facts(screen):
         return {
@@ -5564,35 +5335,46 @@ def test_edit_and_nested_row_actions_across_families(
         offline=True,
         timeout=30,
     ) as runner:
-        assert runner.start().ok
-        assert screen_facts(
-            runner.row_action("edit", "children", row=0).result
-        ) == screen_facts(child_edit)
+        runner_started = runner.start()
+        assert runner_started.ok
+        assert runner_started.result["row_actions"] == started["row_actions"]
+        runner_edit = runner.row_action("edit", "children", row=0).result
+        assert screen_facts(runner_edit) == screen_facts(child_edit)
         pending = runner.evaluate(
             "[(item['action'], item['arguments']) for item in _internal['event_stack']['dasimulator']]"
         ).result["value"]
-        assert not runner.answer({"children[0].name.first": ""}).ok
+        rejected_answer = runner.answer({"children[0].name.first": ""})
+        assert not rejected_answer.ok
+        assert rejected_answer.error["kind"] == "validation"
         assert (
             runner.evaluate(
                 "[(item['action'], item['arguments']) for item in _internal['event_stack']['dasimulator']]"
             ).result["value"]
             == pending
         )
-        assert runner.status().result["question_text"] == "Edit child"
+        assert runner.status().result == runner_edit
         assert (
             runner.answer({"children[0].name.first": "Grace"}).result["question_text"]
             == "Review family"
         )
-        assert screen_facts(
-            runner.row_action("add", "children[0].grandchildren").result
-        ) == screen_facts(added)
-        assert runner.answer({"children[0].grandchildren[0].name.first": "Lin"}).ok
-        assert screen_facts(
-            runner.row_action("edit", "children[0].grandchildren", row=0).result
-        ) == screen_facts(edited)
+        added = runner.row_action("add", "children[0].grandchildren").result
+        assert added["question_text"] == "Edit grandchild"
+        assert added["orig_sought"] == "children[0].grandchildren[0].name.first"
+        reviewed = runner.answer({"children[0].grandchildren[0].name.first": "Lin"})
+        assert reviewed.ok
+        assert {
+            "kind": "edit",
+            "target": "children[0].grandchildren",
+            "row": 0,
+        } in reviewed.result["row_actions"]
+        edited = runner.row_action("edit", "children[0].grandchildren", row=0).result
+        assert edited["question_text"] == "Edit grandchild"
+        assert edited["orig_sought"] == "children[0].grandchildren[0].name.first"
         assert runner.answer({"children[0].grandchildren[0].name.first": "Lee"}).ok
         before = runner.status().result
-        assert not runner.row_action("edit", "children[0].grandchildren", row=1).ok
+        rejected_row = runner.row_action("edit", "children[0].grandchildren", row=1)
+        assert not rejected_row.ok
+        assert rejected_row.error["kind"] == "answer-input"
         assert runner.status().result == before
         assert (
             runner.evaluate("children[0].grandchildren[0].name.first").result["value"]
@@ -5693,3 +5475,78 @@ def test_user_info_profile_and_daredis_scan_in_real_runtime(
         assert "'language': 'fr'" in profile
         assert "'timezone': 'America/Chicago'" in profile
         assert "'privileges': ['user']" in profile
+
+
+def test_unstashed_legacy_restricted_action_is_rejected_with_warning_in_real_runtime(
+    family_python, real_workspace, worker_journey
+):
+    """Hand-crafted un-stashed _da_* URLs are rejected and warned on docassemble 1.10.25+."""
+    import base64
+    from urllib.parse import urlencode
+
+    case = family_python
+    _assert_family_interpreter(case)
+    interpreter = case.interpreter
+    has_stash_action = subprocess.run(
+        [
+            str(interpreter),
+            "-c",
+            "import docassemble.base.functions as f; raise SystemExit(0 if hasattr(f, 'stash_action') else 1)",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if has_stash_action.returncode != 0:
+        pytest.skip("docassemble runtime precedes 1.10.25 stash_action enforcement")
+    root = real_workspace
+    raw_token = (
+        base64.b64encode(
+            json.dumps(
+                {"action": "_da_list_add", "arguments": {"list": "people"}}
+            ).encode()
+        )
+        .decode()
+        .rstrip("=")
+    )
+    legacy_href = "/dasimulator/flex_interview?" + urlencode({"action": raw_token})
+    questions = root / "docassemble" / "regression" / "data" / "questions"
+    (questions / "legacy_action.yml").write_text(
+        "---\n"
+        "objects:\n"
+        "  - people: DAList.using(object_type=DAObject, auto_gather=False)\n"
+        "---\n"
+        "code: |\n"
+        "  people.gathered = True\n"
+        "---\n"
+        "mandatory: True\n"
+        "question: Legacy action link\n"
+        "subquestion: |\n"
+        f'  <a href="{legacy_href}">Legacy add</a>\n'
+        "continue button field: done\n",
+        encoding="utf-8",
+    )
+
+    journey = worker_journey(
+        interpreter, root, interview="legacy_action.yml", family=case.probe
+    )
+    started = journey.start()
+    assert started["ok"], (case.label, started)
+    screen = started["result"]
+    assert screen["row_actions"] == [], (case.label, screen)
+    assert len(screen["actions"]) == 1, (case.label, screen)
+    action = screen["actions"][0]
+    assert "payload" not in action, (case.label, action)
+    assert "docassemble 1.10.25+" in action["unsupported"], (case.label, action)
+    assert any(
+        item["kind"] == "legacy-action" and item["details"]["action"] == "_da_list_add"
+        for item in started.get("diagnostics", [])
+    ), (case.label, started)
+
+    rejected = journey.request("action", action_id=action["id"])
+    assert not rejected["ok"], (case.label, rejected)
+    assert rejected["error"]["kind"] == "answer-input", (case.label, rejected)
+    assert "docassemble 1.10.25+" in rejected["error"]["message"], (
+        case.label,
+        rejected,
+    )

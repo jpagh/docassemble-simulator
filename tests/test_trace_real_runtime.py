@@ -457,8 +457,8 @@ def test_trace_replay_round_trips_default_auto_failure_and_answer(
         for path in (root / ".simulator" / "sessions").glob("*.pkl")
     }
 
-    code, replay = _command(interpreter, root, "trace", "replay", str(record))
-    assert code == 0, replay
+    replay = journey.request("trace-replay", golden=str(record))
+    assert replay["ok"], replay
     assert replay["result"]["clean"] is True, replay
     assert replay["result"]["counts"]["matched"] == len(golden.entries)
     after = {
@@ -657,29 +657,18 @@ def test_trace_replay_groups_adjacent_recorded_nonactivated_walks(
     assert _saved_session_files(root) == sessions_before
     assert list((root / ".simulator").glob("trace-replay-*")) == []
 
-    code, overridden = _command(
-        interpreter,
-        root,
-        "trace",
-        "replay",
-        str(record),
-        "--override",
-        "2.first_value=changed",
+    overridden = journey.request(
+        "trace-replay", golden=str(record), overrides=["2.first_value=changed"]
     )
-    assert code == 0, overridden
+    assert overridden["ok"], overridden
     assert overridden["result"]["clean"] is True, overridden
     assert record.read_bytes() == original
 
-    code, diverged = _command(
-        interpreter,
-        root,
-        "trace",
-        "replay",
-        str(record),
-        "--override",
-        "2.not_a_field=changed",
+    diverged = journey.request(
+        "trace-replay", golden=str(record), overrides=["2.not_a_field=changed"]
     )
-    assert code == 2, diverged
+    assert not diverged["ok"], diverged
+    assert diverged["error"]["kind"] == "trace-mismatch", diverged
     assert diverged["error"]["details"]["first_divergence"]["step"] == 2
 
 
@@ -720,8 +709,9 @@ def test_trace_replay_stops_before_later_automatic_effect_on_first_identity_dive
             "id: first automatic", "id: first automatic changed"
         )
     )
-    code, diverged = _command(interpreter, root, "trace", "replay", str(record))
-    assert code == 2, diverged
+    diverged = journey.request("trace-replay", golden=str(record))
+    assert not diverged["ok"], diverged
+    assert diverged["error"]["kind"] == "trace-mismatch", diverged
     first = diverged["error"]["details"]["first_divergence"]
     assert first["step"] == 2
     assert first["identity_match"] is False
@@ -775,8 +765,8 @@ def test_trace_replay_groups_fresh_activated_multi_screen_walk(
     assert post.activate is True
     assert post.fresh is False
 
-    code, replay = _command(interpreter, root, "trace", "replay", str(record))
-    assert code == 0, replay
+    replay = journey.request("trace-replay", golden=str(record))
+    assert replay["ok"], replay
     assert replay["result"]["clean"] is True, replay
 
 
@@ -827,10 +817,8 @@ def test_trace_replay_trailing_activation_overrides_contradictory_automatic_entr
     originals = {path: path.read_bytes() for path in (record, compatibility_path)}
     sessions_before = _saved_session_files(root)
 
-    code, replay = _command(
-        interpreter, root, "trace", "replay", str(compatibility_path)
-    )
-    assert code == 0, replay
+    replay = journey.request("trace-replay", golden=str(compatibility_path))
+    assert replay["ok"], replay
     assert replay["result"]["clean"] is True, replay
     assert replay["result"]["counts"]["matched"] == len(compatibility.entries)
     assert _saved_session_files(root) == sessions_before
@@ -901,8 +889,8 @@ def test_trace_replay_hand_written_markerless_schema4_keeps_legacy_mutations(
     original = legacy_path.read_bytes()
     sessions_before = _saved_session_files(root)
 
-    code, replay = _command(interpreter, root, "trace", "replay", str(legacy_path))
-    assert code == 0, replay
+    replay = journey.request("trace-replay", golden=str(legacy_path))
+    assert replay["ok"], replay
     assert replay["result"]["clean"] is True, replay
     assert replay["result"]["counts"] == {"expected": 5, "replayed": 5, "matched": 5}
     assert legacy_path.read_bytes() == original
@@ -946,8 +934,8 @@ def test_trace_replay_preserves_nonactivated_seek_context(
         path.name: path.read_bytes()
         for path in (root / ".simulator" / "sessions").glob("*.pkl")
     }
-    code, replay = _command(interpreter, root, "trace", "replay", str(record))
-    assert code == 0, replay
+    replay = journey.request("trace-replay", golden=str(record))
+    assert replay["ok"], replay
     assert replay["result"]["clean"] is True, replay
     after = {
         path.name: path.read_bytes()
@@ -1241,6 +1229,7 @@ def test_trace_replay_never_submits_an_unrecorded_automatic_screen(
     family_python,  # noqa: F811
     tmp_path,
     tmp_path_factory,
+    worker_journey,  # noqa: F811
 ):
     """The recorded automatic group is a hard submission boundary."""
     interpreter = family_python.interpreter
@@ -1254,10 +1243,17 @@ def test_trace_replay_never_submits_an_unrecorded_automatic_screen(
     )
     golden_before = record.read_bytes()
     sessions_before = _saved_session_files(root)
+    journey = worker_journey(
+        interpreter,
+        root,
+        family=family_python.probe,
+        arguments=("--offline", "--seek-diagnostics", "off"),
+    )
 
-    code, replay = _command(interpreter, root, "trace", "replay", str(record))
+    replay = journey.request("trace-replay", golden=str(record))
 
-    assert code == 2, replay
+    assert not replay["ok"], replay
+    assert replay["error"]["kind"] == "trace-mismatch", replay
     details = replay["error"]["details"]
     # Both recorded attempts matched; the third automatic screen the changed
     # interview reaches was observed and reported, never submitted.
@@ -1279,16 +1275,11 @@ def test_trace_replay_never_submits_an_unrecorded_automatic_screen(
 
     # A per-step override obeys the same boundary: the walk it produces is
     # still bounded, and the unrecorded screen is never submitted.
-    code, overridden = _command(
-        interpreter,
-        root,
-        "trace",
-        "replay",
-        str(record),
-        "--override",
-        "3.first_value=changed",
+    overridden = journey.request(
+        "trace-replay", golden=str(record), overrides=["3.first_value=changed"]
     )
-    assert code == 2, overridden
+    assert not overridden["ok"], overridden
+    assert overridden["error"]["kind"] == "trace-mismatch", overridden
     assert not marker.exists()
 
 
@@ -1920,9 +1911,9 @@ def test_worker_status_after_automatic_walk_replays_one_observation(
     golden_before = record.read_bytes()
     sessions_before = _saved_session_files(root)
 
-    code, replay = _command(interpreter, root, "trace", "replay", str(record))
+    replay = journey.request("trace-replay", golden=str(record))
 
-    assert code == 0, replay
+    assert replay["ok"], replay
     assert replay["result"]["clean"] is True, replay
     assert replay["result"]["counts"] == {"expected": 5, "replayed": 5, "matched": 5}
     assert record.read_bytes() == golden_before

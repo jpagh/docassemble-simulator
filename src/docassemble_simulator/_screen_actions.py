@@ -9,6 +9,9 @@ import json
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
+from docassemble_simulator._diagnostics import record_diagnostic
+from docassemble_simulator._runtime import ACTION_PRE_PREFIX
+
 
 class _Links(HTMLParser):
     def __init__(self):
@@ -32,7 +35,142 @@ class _Links(HTMLParser):
             self.href = None
 
 
-def _decode(href: str, interview: str | None) -> tuple[dict | None, str | None]:
+def _server_redis():
+    """Return docassemble's server Redis handle when available."""
+    try:
+        from docassemble.base import functions as da_functions
+    except ImportError:
+        return None
+    get_redis = getattr(da_functions, "get_server_redis", None)
+    if get_redis is None:
+        return None
+    try:
+        return get_redis()
+    except Exception:  # noqa: BLE001 - treat broken redis stub as unavailable
+        return None
+
+
+def _restricted_checker():
+    """Return docassemble's ``action_is_restricted`` hook on 1.10.25+ runtimes."""
+    try:
+        from docassemble.base import functions as da_functions
+    except ImportError:
+        return None
+    if getattr(da_functions, "stash_action", None) is None:
+        return None
+    return getattr(da_functions, "action_is_restricted", None)
+
+
+def _valid_action_shape(payload) -> bool:
+    return (
+        isinstance(payload, dict)
+        and isinstance(payload.get("action"), str)
+        and bool(payload["action"].strip())
+        and isinstance(payload.get("arguments"), dict)
+    )
+
+
+def _resolve_stashed_action(code) -> dict | None:
+    if not isinstance(code, str) or not code:
+        return None
+    redis = _server_redis()
+    if redis is None:
+        return None
+    try:
+        raw = redis.get(ACTION_PRE_PREFIX + code)
+    except Exception:  # noqa: BLE001 - treat broken redis stub as unresolved
+        return None
+    if raw is None:
+        return None
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    if not isinstance(raw, str):
+        return None
+    try:
+        resolved = json.loads(raw)
+    except ValueError:
+        return None
+    if not _valid_action_shape(resolved) or resolved["action"] == "_da_pre":
+        return None
+    return resolved
+
+
+def _reject_legacy_restricted(action: str) -> tuple[None, str]:
+    message = (
+        f"un-stashed restricted action {action!r} is not supported; "
+        "docassemble 1.10.25+ rejects direct restricted action URLs "
+        "(generate action links with url_action() or url_ask() instead)"
+    )
+    record_diagnostic("legacy-action", message, {"action": action})
+    return None, message
+
+
+def _resolve_payload(payload: dict, is_restricted) -> tuple[dict | None, str | None]:
+    if not _valid_action_shape(payload):
+        return None, "malformed native action payload"
+    action = payload["action"]
+    arguments = payload["arguments"]
+    if action == "_da_pre":
+        resolved = _resolve_stashed_action(arguments.get("code"))
+        if resolved is None:
+            return (
+                None,
+                "stashed action could not be resolved; it may be invalid or expired",
+            )
+        return resolved, None
+
+    if is_restricted is None:
+        return payload, None
+
+    if action == "_da_priority_action" and "_action" in arguments:
+        inner_action = arguments.get("_action")
+        inner_arguments = arguments.get("_arguments", {})
+        if not isinstance(inner_action, str) or not isinstance(inner_arguments, dict):
+            return None, "malformed native action payload"
+        if inner_action == "_da_priority_action":
+            return _reject_legacy_restricted(inner_action)
+        inner, reason = _resolve_payload(
+            {"action": inner_action, "arguments": inner_arguments},
+            is_restricted,
+        )
+        if reason is not None or inner is None:
+            return None, reason
+        if inner["action"] == "_da_priority_action":
+            return inner, None
+        return (
+            {
+                "action": "_da_priority_action",
+                "arguments": {
+                    "_action": inner["action"],
+                    "_arguments": inner.get("arguments", {}),
+                },
+            },
+            None,
+        )
+
+    if is_restricted(action):
+        return _reject_legacy_restricted(action)
+    return payload, None
+
+
+def resolve_action_payload(payload: dict) -> tuple[dict | None, str | None]:
+    """Validate and unwrap a decoded action payload.
+
+    In docassemble 1.10.25+, server-generated action links are stashed in Redis
+    under ``da:action_pre:<code>`` and encoded as ``_da_pre`` wrappers, while
+    un-stashed restricted actions (``_da_*`` and ``need``) are rejected by the
+    server. On older 1.10.x runtimes without ``stash_action``, raw payloads
+    remain accepted.
+    """
+    return _resolve_payload(payload, _restricted_checker())
+
+
+def _decode(
+    href: str, interview: str | None, is_restricted
+) -> tuple[dict | None, str | None]:
     try:
         url = urlsplit(href)
         if url.scheme or url.netloc:
@@ -51,14 +189,7 @@ def _decode(href: str, interview: str | None) -> tuple[dict | None, str | None]:
         payload = json.loads(
             base64.b64decode(encoded + "=" * (-len(encoded) % 4), validate=True)
         )
-        if (
-            not isinstance(payload, dict)
-            or not isinstance(payload.get("action"), str)
-            or not payload["action"].strip()
-            or not isinstance(payload.get("arguments"), dict)
-        ):
-            return None, "malformed native action payload"
-        return payload, None
+        return _resolve_payload(payload, is_restricted)
     except (ValueError, TypeError, binascii.Error, UnicodeDecodeError):
         return None, "malformed native action URL"
 
@@ -85,6 +216,7 @@ def screen_actions(screen: dict) -> list[dict]:
         for field in screen.get("fields", [])
         if field.get("visible") is True and "content" in field
     )
+    is_restricted = _restricted_checker()
     actions = []
     for source, text in sources:
         parser = _Links()
@@ -93,7 +225,7 @@ def screen_actions(screen: dict) -> list[dict]:
             text = _markdown_html(text)
         parser.feed(text)
         for index, (href, label) in enumerate(parser.links):
-            payload, reason = _decode(href, screen.get("interview"))
+            payload, reason = _decode(href, screen.get("interview"), is_restricted)
             identity = json.dumps(
                 [
                     screen.get("question_name"),
@@ -102,7 +234,7 @@ def screen_actions(screen: dict) -> list[dict]:
                     screen.get("interview"),
                     source,
                     index,
-                    href,
+                    payload if payload is not None else href,
                 ],
                 sort_keys=True,
             )

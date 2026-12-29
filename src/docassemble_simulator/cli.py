@@ -241,8 +241,8 @@ def _config_report(root, config, args=None):
             "simulator": redact_config(settings),
             "pass_through_keys": sorted(pass_through_config(config)),
             "defaults": {
-                "docassemble": DOCASSEMBLE_DEFAULTS,
-                "simulator": SIMULATOR_DEFAULTS,
+                "docassemble": redact_config(DOCASSEMBLE_DEFAULTS),
+                "simulator": redact_config(SIMULATOR_DEFAULTS),
             },
         }
     command_line = {}

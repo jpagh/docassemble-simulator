@@ -89,3 +89,45 @@ Before switching to `fakeredis`, resolve three design points:
   behavior with no cross-interview state leaks.
 - Interviews that depend on stateful Redis round-trips remain a documented
   server-store boundary until `fakeredis` is revisited.
+
+## Amendment
+
+Docassemble 1.10.25+ stopped embedding raw restricted action payloads
+(`_da_*` and `need`) in rendered action URLs. Instead, `url_action()`,
+`url_ask()`, and list table controls call `stash_action()`, which writes the
+serialized payload to server Redis (`get_server_redis()` / `daredis.r`) under
+`da:action_pre:<code>` and renders a `_da_pre` wrapper URL. Immediately within
+the same execution operation, `describe_question_result()` / `screen_actions()`
+reads `da:action_pre:<code>` back from `get_server_redis()` and stores the
+unwrapped payload in `screen["actions"]` (and `row_actions`) inside the saved
+session. Later `action` and `row-action` operations dispatch that persisted
+payload directly and never query Redis.
+
+To support docassemble 1.10.25+ without expanding `FakeRedis` into a general
+Redis reimplementation or taking on `fakeredis` prematurely, this ADR records
+one narrow, operation-scoped exception:
+
+- **Prefix and handle isolation**: Only `da:action_pre:` keys on `daredis.r`
+  (`FakeRedis(stash_actions=True)`) store and return bytes on `set`/`get`/
+  `delete`. All other keys on `r`, as well as all calls on `daredis.r_user`
+  (`DARedis`) and `get_redis_connection()` (`FakeRedis(stash_actions=False)`),
+  remain completely stateless no-ops.
+- **Operation-scoped lifecycle (ADR-0017 parity)**: `SimulatorRuntime.activate()`
+  binds a fresh `da:action_pre:` dict via a `ContextVar` (`_ACTIVE_ACTION_STASH`)
+  and discards it on exit. Because stashing and screen-action resolution happen
+  within one operation, one-shot CLI runs and persistent worker runs
+  (`SimulatorRunner`) observe identical empty-start / empty-end Redis state with
+  no cross-operation or cross-session leaks and no eviction cap. As a documented
+  boundary, an interview that pre-computes a `url_action()`/`url_ask()` URL in
+  one operation, caches the URL string in a saved namespace variable, and
+  renders it in a later operation will see that token fail to resolve as
+  expired, since no cross-operation Redis store is persisted.
+- **Why `fakeredis` remains deferred**: `da:action_pre:` is an internal
+  render-time transport handshake rather than general interview Redis state.
+  Adopting `fakeredis` to satisfy a mandatory 1.10.25+ code path would make
+  `fakeredis`, `redis`, and `sortedcontainers` core dependencies coupled to
+  `docassemble-webapp`'s exact `redis` pins (for example, `redis==8.2.0`
+  required `fakeredis>=2.41.0`) while still requiring per-operation resets that
+  do not persist `DARedis` state across turns. `fakeredis` remains the
+  preferred path if interviews later require general stateful Redis semantics
+  locally.

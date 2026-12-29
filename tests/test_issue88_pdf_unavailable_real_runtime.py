@@ -12,6 +12,7 @@ from test_real_runtime import (  # noqa: F401 - fixtures registered by import
     _run,
     family_python,
     real_python,
+    worker_journey,
 )
 
 from docassemble_simulator._runtime import PDF_UNAVAILABLE_MESSAGE
@@ -347,27 +348,20 @@ def test_info_publishes_the_same_capability_message(
 def test_explicit_pdf_seek_reports_the_capability(
     family_python,  # noqa: F811 - imported fixture
     issue88_workspace,
+    worker_journey,  # noqa: F811 - imported fixture
 ):
     case = family_python
-    _run(
+    journey = worker_journey(
         case.interpreter,
         issue88_workspace,
-        "start",
-        "--interview",
-        "docassemble.issue88:data/questions/url.yml",
-        expected_code=2,
+        interview="docassemble.issue88:data/questions/url.yml",
+        family=case.probe,
     )
+    started = journey.start()
+    assert not started["ok"], (case.label, started)
 
-    payload = _run(
-        case.interpreter,
-        issue88_workspace,
-        "seek",
-        "complaint.pdf",
-        "--interview",
-        "docassemble.issue88:data/questions/url.yml",
-        expected_code=2,
-    )
-
+    payload = journey.seek("complaint.pdf")
+    assert not payload["ok"], (case.label, payload)
     assert payload["error"]["kind"] == "pdf-unavailable", case.label
     assert payload["error"]["message"] == PDF_UNAVAILABLE_MESSAGE, case.label
 

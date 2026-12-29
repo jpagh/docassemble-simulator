@@ -428,73 +428,95 @@ def _screen_variable_context(variable: str | None):
         yield
 
 
+_DOTTED_INDEXED_TARGET = r"[A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*"
+_TARGET_RE = re.compile(_DOTTED_INDEXED_TARGET)
+_EDIT_FOLLOW_UP_RE = re.compile(
+    rf"({_DOTTED_INDEXED_TARGET})\[(\d+)\](?:\.{_DOTTED_INDEXED_TARGET})?"
+)
+
+
+def _row_control_from_payload(payload: dict) -> dict[str, Any] | None:
+    try:
+        kind = {
+            "_da_list_add": "add",
+            "_da_list_remove": "delete",
+            "_da_list_edit": "edit",
+        }.get(payload.get("action"))
+        arguments = payload.get("arguments", {})
+        target = arguments.get("list")
+        row = None
+        if kind == "edit":
+            follow_up = arguments["items"][0]["follow up"][0]
+            match = _EDIT_FOLLOW_UP_RE.fullmatch(follow_up)
+            if match is None:
+                return None
+            target, row = match.group(1), int(match.group(2))
+            # Completion names the actual list even when the edited
+            # attribute itself contains indexed objects.
+            for item in arguments["items"]:
+                if item.get("action") == "_da_list_ensure_complete":
+                    target = item["arguments"]["group"]
+                    anchored = re.match(
+                        re.escape(target) + r"\[(\d+)\](?:\.|$)", follow_up
+                    )
+                    if anchored is None:
+                        return None
+                    row = int(anchored.group(1))
+                    break
+        if (
+            kind is None
+            or not isinstance(target, str)
+            or _TARGET_RE.fullmatch(target) is None
+        ):
+            return None
+        action: dict[str, Any] = {"kind": kind, "target": target}
+        if kind == "delete":
+            row = int(arguments["item"])
+            if row < 0 or str(row) != str(arguments["item"]):
+                return None
+            action["row"] = row
+        if row is not None:
+            action["row"] = row
+        return action
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return None
+
+
+def _append_row_control(
+    actions: list[tuple[dict[str, Any], dict]], payload: dict
+) -> None:
+    fact = _row_control_from_payload(payload)
+    if fact is not None and not any(seen == fact for seen, _ in actions):
+        actions.append((fact, payload))
+
+
 def rendered_row_controls(result: dict) -> list[tuple[dict[str, Any], dict]]:
     """Decode rendered browser controls, including table item_actions links."""
-    actions = []
+    from docassemble_simulator._screen_actions import resolve_action_payload
+
+    actions: list[tuple[dict[str, Any], dict]] = []
+    if isinstance(result.get("actions"), list):
+        for entry in result["actions"]:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("source") not in ("question_text", "subquestion_text"):
+                continue
+            payload = entry.get("payload")
+            if isinstance(payload, dict):
+                _append_row_control(actions, payload)
+        return actions
+
     for key in ("question_text", "subquestion_text"):
         text = unescape(str(result.get(key) or ""))
         for encoded in re.findall(r"[?&]action=([^&\s\"'<>\)]+)", text):
             try:
                 encoded = unquote(encoded)
-                payload = json.loads(
-                    base64.b64decode(encoded + "=" * (-len(encoded) % 4))
-                )
-                kind = {
-                    "_da_list_add": "add",
-                    "_da_list_remove": "delete",
-                    "_da_list_edit": "edit",
-                }.get(payload.get("action"))
-                arguments = payload.get("arguments", {})
-                target = arguments.get("list")
-                row = None
-                if kind == "edit":
-                    follow_up = arguments["items"][0]["follow up"][0]
-                    match = re.fullmatch(
-                        r"([A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*)\[(\d+)\](?:\.[A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*)?",
-                        follow_up,
-                    )
-                    if match is None:
-                        continue
-                    target, row = match.group(1), int(match.group(2))
-                    # Completion names the actual list even when the edited
-                    # attribute itself contains indexed objects.
-                    for item in arguments["items"]:
-                        if item.get("action") == "_da_list_ensure_complete":
-                            target = item["arguments"]["group"]
-                            anchored = re.match(
-                                re.escape(target) + r"\[(\d+)\](?:\.|$)", follow_up
-                            )
-                            if anchored is None:
-                                raise ValueError("edit follow-up is outside its list")
-                            row = int(anchored.group(1))
-                            break
-                if (
-                    kind is None
-                    or not isinstance(target, str)
-                    or re.fullmatch(r"[A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*", target)
-                    is None
-                ):
-                    continue
-                action = {"kind": kind, "target": target}
-                if kind == "delete":
-                    row = int(arguments["item"])
-                    if row < 0 or str(row) != str(arguments["item"]):
-                        continue
-                    action["row"] = row
-                if row is not None:
-                    action["row"] = row
-                if not any(fact == action for fact, _ in actions):
-                    actions.append((action, payload))
-            except (
-                ValueError,
-                TypeError,
-                KeyError,
-                IndexError,
-                AttributeError,
-                binascii.Error,
-                UnicodeDecodeError,
-            ):
+                raw = json.loads(base64.b64decode(encoded + "=" * (-len(encoded) % 4)))
+            except (ValueError, TypeError, binascii.Error, UnicodeDecodeError):
                 continue
+            payload, reason = resolve_action_payload(raw)
+            if reason is None and payload is not None:
+                _append_row_control(actions, payload)
     return actions
 
 
@@ -510,6 +532,7 @@ def describe_question_result(result: dict, user_dict: dict) -> dict:
     if result.get("interview"):
         out["interview"] = result["interview"]
     out["actions"] = screen_actions(out)
+    out["row_actions"] = _row_actions(out)
     return out
 
 
@@ -527,7 +550,7 @@ def _describe_question_result(result: dict, user_dict: dict) -> dict:
         "subquestion_text": result.get("subquestion_text"),
         "continue_label": result.get("continue_label"),
         "fields": [],
-        "row_actions": _row_actions(result),
+        "row_actions": [],
     }
     if qtype in YESNO_TYPES:
         seen: set[str] = set()

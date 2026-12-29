@@ -44,6 +44,7 @@ DEFAULT_CONFIG_TEXT = """\
 assembly line:
   update session metadata: false
 redis: "redis://localhost:6399"
+secretkey: "docassemble-simulator-local-key"
 debug: true
 host: localhost
 locale: en_US
@@ -90,11 +91,15 @@ def _file_metadata(reference, *, resolved_path: Path | None = None) -> dict:
 
 
 _BACKGROUND_ACTION_MODE = "foreground"
+ACTION_PRE_PREFIX = "da:action_pre:"
 _ACTIVE_ROOT: ContextVar[Path | None] = ContextVar(
     "docassemble_simulator_runtime_root", default=None
 )
 _ACTIVE_BACKGROUND_ACTION_MODE: ContextVar[str | None] = ContextVar(
     "docassemble_simulator_background_action_mode", default=None
+)
+_ACTIVE_ACTION_STASH: ContextVar[dict[str, bytes] | None] = ContextVar(
+    "docassemble_simulator_action_stash", default=None
 )
 
 
@@ -216,8 +221,13 @@ class SimulatorTask:
 class FakeRedis:
     """Minimal stand-in for the server redis connection."""
 
-    def __init__(self, *args, **kwargs):
-        pass
+    def __init__(self, *args, stash_actions: bool = True, **kwargs):
+        self._stash_actions = stash_actions
+
+    def _action_stash(self) -> dict[str, bytes] | None:
+        if not self._stash_actions:
+            return None
+        return _ACTIVE_ACTION_STASH.get()
 
     def pipeline(self, *args, **kwargs):
         return self
@@ -231,13 +241,32 @@ class FakeRedis:
     def execute(self):
         return []
 
-    def get(self, *args, **kwargs):
+    def get(self, name=None, *args, **kwargs):
+        if isinstance(name, str) and name.startswith(ACTION_PRE_PREFIX):
+            stash = self._action_stash()
+            if stash is not None:
+                return stash.get(name)
         return None
 
-    def set(self, *args, **kwargs):
+    def set(self, name=None, value=None, *args, **kwargs):
+        if isinstance(name, str) and name.startswith(ACTION_PRE_PREFIX):
+            stash = self._action_stash()
+            if stash is not None:
+                stash[name] = (
+                    value
+                    if isinstance(value, bytes)
+                    else str(value).encode("utf-8")
+                    if value is not None
+                    else b""
+                )
         return True
 
-    def delete(self, *args, **kwargs):
+    def delete(self, *keys, **kwargs):
+        stash = self._action_stash()
+        if stash is not None:
+            for key in keys:
+                if isinstance(key, str) and key.startswith(ACTION_PRE_PREFIX):
+                    stash.pop(key, None)
         return True
 
     def hget(self, *args, **kwargs):
@@ -456,9 +485,9 @@ def _append_dyld_fallback() -> None:
 def install_fake_redis() -> None:
     """Swap docassemble.webapp.daredis before any webapp module is imported."""
     fake = types.ModuleType("docassemble.webapp.daredis")
-    fake.r = FakeRedis()
-    fake.r_user = FakeRedis()
-    fake.get_redis_connection = lambda *a, **k: FakeRedis()
+    fake.r = FakeRedis(stash_actions=True)
+    fake.r_user = FakeRedis(stash_actions=False)
+    fake.get_redis_connection = lambda *a, **k: FakeRedis(stash_actions=False)
     sys.modules["docassemble.webapp.daredis"] = fake
 
 
@@ -1721,11 +1750,13 @@ class SimulatorRuntime:
         previous_dyld = os.environ.get("DYLD_FALLBACK_LIBRARY_PATH")
         previous_registry = _artifacts.active_file_registry()
         previous_capture = is_capture_enabled()
+        normalized_background_mode = _normalize_background_action_mode(
+            background_action_mode or _BACKGROUND_ACTION_MODE
+        )
         root_token = _ACTIVE_ROOT.set(root_path)
+        action_stash_token = _ACTIVE_ACTION_STASH.set({})
         background_token = _ACTIVE_BACKGROUND_ACTION_MODE.set(
-            _normalize_background_action_mode(
-                background_action_mode or _BACKGROUND_ACTION_MODE
-            )
+            normalized_background_mode
         )
         try:
             prepare_environment(
@@ -1737,6 +1768,7 @@ class SimulatorRuntime:
             yield self
         finally:
             _ACTIVE_BACKGROUND_ACTION_MODE.reset(background_token)
+            _ACTIVE_ACTION_STASH.reset(action_stash_token)
             set_capture_enabled(previous_capture)
             if previous_registry is None:
                 _artifacts._ACTIVE_REGISTRY.set(None)
@@ -1770,6 +1802,7 @@ class SimulatorRuntime:
 
 
 __all__ = [
+    "ACTION_PRE_PREFIX",
     "DEFAULT_CONFIG_TEXT",
     "PDF_SKIP_DIAGNOSTIC",
     "PDF_UNAVAILABLE_MESSAGE",

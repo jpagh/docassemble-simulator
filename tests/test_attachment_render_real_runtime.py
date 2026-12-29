@@ -15,6 +15,7 @@ from test_real_runtime import (  # noqa: F401 - fixtures registered by import
     _run,
     family_python,
     real_python,
+    worker_journey,
 )
 
 pytestmark = pytest.mark.real_runtime
@@ -382,29 +383,28 @@ def attachment_workspace(tmp_path, real_python):  # noqa: F811 - imported fixtur
 def test_explicit_attachment_renders_twins_subdoc_redact_and_preserves_session(
     family_python,  # noqa: F811 - imported fixture
     attachment_workspace,
+    worker_journey,  # noqa: F811 - imported fixture
     tmp_path,
 ):
     case = family_python
     interview = "docassemble.attrender:data/questions/main.yml"
-
-    started = _run(
-        case.interpreter, attachment_workspace, "start", "--interview", interview
+    journey = worker_journey(
+        case.interpreter,
+        attachment_workspace,
+        interview=interview,
+        family=case.probe,
     )
+
+    started = journey.start()
     assert started["ok"] is True, case.label
     before_hashes = _session_hashes(attachment_workspace)
     assert before_hashes, case.label
 
     orig_out = tmp_path / f"orig-{case.label}.docx"
-    orig = _run(
-        case.interpreter,
-        attachment_workspace,
+    orig = journey.request(
         "render",
-        "--interview",
-        interview,
-        "--attachment",
-        "documents['stage_a'].original[0].petition",
-        "--output",
-        str(orig_out),
+        attachment="documents['stage_a'].original[0].petition",
+        output=str(orig_out),
     )
     assert orig["ok"] is True, (case.label, orig)
     assert orig["result"]["template"] == "petition.docx"
@@ -422,18 +422,29 @@ def test_explicit_attachment_renders_twins_subdoc_redact_and_preserves_session(
     assert "SSN-999-00-1234" in orig_text, case.label
     assert "Subdoc: Included subdoc note from stage A" in orig_text, case.label
 
-    # Redacted twin with double-quoted caller spelling
-    red_out = tmp_path / f"red-{case.label}.docx"
-    red = _run(
+    # Verify one-shot CLI `--attachment` produces the same attachment render.
+    cli_out = tmp_path / f"cli-orig-{case.label}.docx"
+    cli_orig = _run(
         case.interpreter,
         attachment_workspace,
         "render",
         "--interview",
         interview,
         "--attachment",
-        'documents["stage_a"].redacted[0].petition',
+        "documents['stage_a'].original[0].petition",
         "--output",
-        str(red_out),
+        str(cli_out),
+    )
+    assert cli_orig["ok"] is True, (case.label, cli_orig)
+    assert cli_orig["result"]["attachment"] == orig["result"]["attachment"]
+    assert _docx_text(cli_out) == orig_text, case.label
+
+    # Redacted twin with double-quoted caller spelling
+    red_out = tmp_path / f"red-{case.label}.docx"
+    red = journey.request(
+        "render",
+        attachment='documents["stage_a"].redacted[0].petition',
+        output=str(red_out),
     )
     assert red["ok"] is True, (case.label, red)
     assert red["result"]["attachment"] == "documents['stage_a'].redacted[0].petition"
@@ -449,22 +460,16 @@ def test_explicit_attachment_renders_twins_subdoc_redact_and_preserves_session(
     files_dir = attachment_workspace / ".simulator" / "files"
     assert not list(files_dir.glob("*.pdf")), case.label
 
-    # --bind applies to the ephemeral namespace before attachment assembly
+    # bindings apply to the ephemeral namespace before attachment assembly
     bound_out = tmp_path / f"bound-{case.label}.docx"
-    bound = _run(
-        case.interpreter,
-        attachment_workspace,
+    bound = journey.request(
         "render",
-        "--interview",
-        interview,
-        "--attachment",
-        "bound_override_doc",
-        "--bind",
-        "bound_greeting='Hello from CLI bind'",
-        "--bind",
-        "bound_stage=documents['stage_b']",
-        "--output",
-        str(bound_out),
+        attachment="bound_override_doc",
+        bindings=[
+            "bound_greeting='Hello from CLI bind'",
+            "bound_stage=documents['stage_b']",
+        ],
+        output=str(bound_out),
     )
     assert bound["ok"] is True, (case.label, bound)
     bound_text = _docx_text(bound_out)
@@ -478,24 +483,25 @@ def test_explicit_attachment_renders_twins_subdoc_redact_and_preserves_session(
 def test_indexed_attachment_binds_index_and_stale_collection_rerenders_on_edit(
     family_python,  # noqa: F811 - imported fixture
     attachment_workspace,
+    worker_journey,  # noqa: F811 - imported fixture
     tmp_path,
 ):
     case = family_python
     interview = "docassemble.attrender:data/questions/main.yml"
-    _run(case.interpreter, attachment_workspace, "start", "--interview", interview)
+    journey = worker_journey(
+        case.interpreter,
+        attachment_workspace,
+        interview=interview,
+        family=case.probe,
+    )
+    assert journey.start()["ok"] is True, case.label
 
     for idx, expected_item in ((0, "ZeroItem"), (1, "OneItem")):
         out = tmp_path / f"idx-{idx}-{case.label}.docx"
-        payload = _run(
-            case.interpreter,
-            attachment_workspace,
+        payload = journey.request(
             "render",
-            "--interview",
-            interview,
-            "--attachment",
-            f"documents['stage_a'].original[{idx}].indexed_doc",
-            "--output",
-            str(out),
+            attachment=f"documents['stage_a'].original[{idx}].indexed_doc",
+            output=str(out),
         )
         assert payload["ok"] is True, (case.label, payload)
         text = _docx_text(out)
@@ -503,16 +509,10 @@ def test_indexed_attachment_binds_index_and_stale_collection_rerenders_on_edit(
 
     # Stale cached collection re-renders after template edit on disk
     first_out = tmp_path / f"edit-1-{case.label}.docx"
-    first = _run(
-        case.interpreter,
-        attachment_workspace,
+    first = journey.request(
         "render",
-        "--interview",
-        interview,
-        "--attachment",
-        "documents['stage_a'].original[0].editable_doc",
-        "--output",
-        str(first_out),
+        attachment="documents['stage_a'].original[0].editable_doc",
+        output=str(first_out),
     )
     assert first["ok"] is True, (case.label, first)
     assert "Version-One: Variance Petition Alpha" in _docx_text(first_out)
@@ -532,16 +532,10 @@ def test_indexed_attachment_binds_index_and_stale_collection_rerenders_on_edit(
     )
 
     second_out = tmp_path / f"edit-2-{case.label}.docx"
-    second = _run(
-        case.interpreter,
-        attachment_workspace,
+    second = journey.request(
         "render",
-        "--interview",
-        interview,
-        "--attachment",
-        "documents['stage_a'].original[0].editable_doc",
-        "--output",
-        str(second_out),
+        attachment="documents['stage_a'].original[0].editable_doc",
+        output=str(second_out),
     )
     assert second["ok"] is True, (case.label, second)
     assert "Version-Two-Edited: Variance Petition Alpha" in _docx_text(second_out)
@@ -550,23 +544,23 @@ def test_indexed_attachment_binds_index_and_stale_collection_rerenders_on_edit(
 def test_expect_missing_aliases_pdf_only_and_sibling_isolation(
     family_python,  # noqa: F811 - imported fixture
     attachment_workspace,
+    worker_journey,  # noqa: F811 - imported fixture
     tmp_path,
 ):
     case = family_python
     interview = "docassemble.attrender:data/questions/main.yml"
-    _run(case.interpreter, attachment_workspace, "start", "--interview", interview)
-
-    # Generic x.-rooted operand is rejected as an input error (exit 1) rather than
-    # silently evaluating a stale session `x` and failing with a misleading UndefinedError.
-    generic_missing = _run(
+    journey = worker_journey(
         case.interpreter,
         attachment_workspace,
-        "render",
-        "--interview",
-        interview,
-        "--attachment",
-        "x.original[0].missing_check",
-        expected_code=1,
+        interview=interview,
+        family=case.probe,
+    )
+    assert journey.start()["ok"] is True, case.label
+
+    # Generic x.-rooted operand is rejected as an input error rather than
+    # silently evaluating a stale session `x` and failing with a misleading UndefinedError.
+    generic_missing = journey.request(
+        "render", attachment="x.original[0].missing_check"
     )
     assert generic_missing["ok"] is False, case.label
     assert generic_missing["error"]["kind"] == "input", case.label
@@ -575,16 +569,7 @@ def test_expect_missing_aliases_pdf_only_and_sibling_isolation(
         "<object>.original[0].missing_check" in generic_missing["error"]["message"]
     ), case.label
 
-    generic_assembled = _run(
-        case.interpreter,
-        attachment_workspace,
-        "render",
-        "--interview",
-        interview,
-        "--attachment",
-        "x.original[0].petition",
-        expected_code=1,
-    )
+    generic_assembled = journey.request("render", attachment="x.original[0].petition")
     assert generic_assembled["ok"] is False, case.label
     assert generic_assembled["error"]["kind"] == "input", case.label
     assert generic_assembled["error"]["details"]["candidates"] == [
@@ -592,15 +577,8 @@ def test_expect_missing_aliases_pdf_only_and_sibling_isolation(
     ], case.label
 
     # Missing variable fails with render error and resolved sought_variable
-    failed = _run(
-        case.interpreter,
-        attachment_workspace,
-        "render",
-        "--interview",
-        interview,
-        "--attachment",
-        "documents['stage_a'].original[0].missing_check",
-        expected_code=2,
+    failed = journey.request(
+        "render", attachment="documents['stage_a'].original[0].missing_check"
     )
     assert failed["ok"] is False, case.label
     assert failed["error"]["kind"] == "render", case.label
@@ -610,57 +588,38 @@ def test_expect_missing_aliases_pdf_only_and_sibling_isolation(
         == "documents['stage_a'].notary_block_yn"
     ), case.label
 
-    # --expect-missing matches both alias (S.notary_block_yn) and resolved spelling
+    # expect_missing matches both alias (S.notary_block_yn) and resolved spelling
     for expected_var in ("S.notary_block_yn", "documents['stage_a'].notary_block_yn"):
-        passed = _run(
-            case.interpreter,
-            attachment_workspace,
+        passed = journey.request(
             "render",
-            "--interview",
-            interview,
-            "--attachment",
-            "documents['stage_a'].original[0].missing_check",
-            "--expect-missing",
-            expected_var,
+            attachment="documents['stage_a'].original[0].missing_check",
+            expect_missing=expected_var,
         )
         assert passed["ok"] is True, (case.label, expected_var, passed)
         assert passed["result"]["paragraphs"] == 0, case.label
         assert "artifact" not in passed["result"], case.label
 
-    # PDF-only attachment maps to pdf-unavailable (exit 2)
-    pdf_only = _run(
-        case.interpreter,
-        attachment_workspace,
-        "render",
-        "--interview",
-        interview,
-        "--attachment",
-        "documents['stage_a'].original[0].pdf_only_doc",
-        expected_code=2,
+    # PDF-only attachment maps to pdf-unavailable
+    pdf_only = journey.request(
+        "render", attachment="documents['stage_a'].original[0].pdf_only_doc"
     )
     assert pdf_only["ok"] is False, case.label
     assert pdf_only["error"]["kind"] == "pdf-unavailable", case.label
 
     # Sibling isolation: broken sibling in same block does not abort rendering good_doc
     sibling_interview = "docassemble.attrender:data/questions/sibling_isolation.yml"
-    _run(
+    sibling_journey = worker_journey(
         case.interpreter,
         attachment_workspace,
-        "start",
-        "--interview",
-        sibling_interview,
+        interview=sibling_interview,
+        family=case.probe,
     )
+    assert sibling_journey.start()["ok"] is True, case.label
     good_out = tmp_path / f"good-{case.label}.docx"
-    good = _run(
-        case.interpreter,
-        attachment_workspace,
+    good = sibling_journey.request(
         "render",
-        "--interview",
-        sibling_interview,
-        "--attachment",
-        "documents['stage_a'].original[0].good_doc",
-        "--output",
-        str(good_out),
+        attachment="documents['stage_a'].original[0].good_doc",
+        output=str(good_out),
     )
     assert good["ok"] is True, (case.label, good)
     assert "Good Sibling Title" in _docx_text(good_out), case.label
@@ -669,22 +628,21 @@ def test_expect_missing_aliases_pdf_only_and_sibling_isolation(
 def test_automatic_resolution_ambiguity_single_stage_concrete_partial_snapshot_and_worker(
     family_python,  # noqa: F811 - imported fixture
     attachment_workspace,
+    worker_journey,  # noqa: F811 - imported fixture
     tmp_path,
 ):
     case = family_python
     main_interview = "docassemble.attrender:data/questions/main.yml"
-    _run(case.interpreter, attachment_workspace, "start", "--interview", main_interview)
-
-    # Dual-variant template reports both candidates as input error
-    ambiguous = _run(
+    main_journey = worker_journey(
         case.interpreter,
         attachment_workspace,
-        "render",
-        "petition.docx",
-        "--interview",
-        main_interview,
-        expected_code=1,
+        interview=main_interview,
+        family=case.probe,
     )
+    assert main_journey.start()["ok"] is True, case.label
+
+    # Dual-variant template reports both candidates as input error
+    ambiguous = main_journey.request("render", template="petition.docx")
     assert ambiguous["ok"] is False, case.label
     assert ambiguous["error"]["kind"] == "input", case.label
     assert ambiguous["error"]["details"]["candidates"] == [
@@ -694,15 +652,8 @@ def test_automatic_resolution_ambiguity_single_stage_concrete_partial_snapshot_a
 
     # Concrete attachment entry auto-resolves even when not previously assembled
     standalone_out = tmp_path / f"standalone-{case.label}.docx"
-    standalone = _run(
-        case.interpreter,
-        attachment_workspace,
-        "render",
-        "standalone.docx",
-        "--interview",
-        main_interview,
-        "--output",
-        str(standalone_out),
+    standalone = main_journey.request(
+        "render", template="standalone.docx", output=str(standalone_out)
     )
     assert standalone["ok"] is True, (case.label, standalone)
     assert standalone["result"]["attachment"] == "standalone_doc", case.label
@@ -712,17 +663,11 @@ def test_automatic_resolution_ambiguity_single_stage_concrete_partial_snapshot_a
 
     # Standalone partial (not referenced by any attachment entry) stays on direct path
     partial_out = tmp_path / f"partial-{case.label}.docx"
-    partial = _run(
-        case.interpreter,
-        attachment_workspace,
+    partial = main_journey.request(
         "render",
-        "partial.docx",
-        "--interview",
-        main_interview,
-        "--bind",
-        "S=documents['stage_a']",
-        "--output",
-        str(partial_out),
+        template="partial.docx",
+        bindings=["S=documents['stage_a']"],
+        output=str(partial_out),
     )
     assert partial["ok"] is True, (case.label, partial)
     assert "attachment" not in partial["result"], case.label
@@ -730,24 +675,22 @@ def test_automatic_resolution_ambiguity_single_stage_concrete_partial_snapshot_a
 
     # Single-candidate multi-stage session binds the right stage (stage_b, not stage_a)
     single_interview = "docassemble.attrender:data/questions/single_candidate.yml"
-    _run(
-        case.interpreter, attachment_workspace, "start", "--interview", single_interview
+    single_journey = worker_journey(
+        case.interpreter,
+        attachment_workspace,
+        interview=single_interview,
+        family=case.probe,
     )
+    assert single_journey.start()["ok"] is True, case.label
     before_single_hashes = _session_hashes(attachment_workspace)
 
     snap_path = tmp_path / f"single-{case.label}.snapshot"
     auto_out = tmp_path / f"auto-{case.label}.docx"
-    auto = _run(
-        case.interpreter,
-        attachment_workspace,
+    auto = single_journey.request(
         "render",
-        "petition.docx",
-        "--interview",
-        single_interview,
-        "--save-snapshot",
-        str(snap_path),
-        "--output",
-        str(auto_out),
+        template="petition.docx",
+        save_snapshot=str(snap_path),
+        output=str(auto_out),
     )
     assert auto["ok"] is True, (case.label, auto)
     assert auto["result"]["attachment"] == "documents['stage_b'].original[0].petition"
@@ -758,18 +701,13 @@ def test_automatic_resolution_ambiguity_single_stage_concrete_partial_snapshot_a
 
     # Snapshot source auto-resolves identically
     snap_out = tmp_path / f"snap-{case.label}.docx"
-    from_snap = _run(
-        case.interpreter,
-        attachment_workspace,
+    from_snap = single_journey.request(
         "render",
-        "petition.docx",
-        "--interview",
-        single_interview,
-        "--snapshot",
-        str(snap_path),
-        "--no-assemble",
-        "--output",
-        str(snap_out),
+        template="petition.docx",
+        source="snapshot",
+        path=str(snap_path),
+        no_assemble=True,
+        output=str(snap_out),
     )
     assert from_snap["ok"] is True, (case.label, from_snap)
     assert (
@@ -777,24 +715,17 @@ def test_automatic_resolution_ambiguity_single_stage_concrete_partial_snapshot_a
     )
     assert "Right Stage Beta" in _docx_text(snap_out), case.label
 
-    # Unfinished session with --no-assemble gives the "no assembled instance" input error
+    # Unfinished session with no_assemble gives the "no assembled instance" input error
     unfinished_interview = "docassemble.attrender:data/questions/unfinished.yml"
-    _run(
+    unfinished_journey = worker_journey(
         case.interpreter,
         attachment_workspace,
-        "start",
-        "--interview",
-        unfinished_interview,
+        interview=unfinished_interview,
+        family=case.probe,
     )
-    unfinished = _run(
-        case.interpreter,
-        attachment_workspace,
-        "render",
-        "petition.docx",
-        "--interview",
-        unfinished_interview,
-        "--no-assemble",
-        expected_code=1,
+    assert unfinished_journey.start()["ok"] is True, case.label
+    unfinished = unfinished_journey.request(
+        "render", template="petition.docx", no_assemble=True
     )
     assert unfinished["ok"] is False, case.label
     assert unfinished["error"]["kind"] == "input", case.label

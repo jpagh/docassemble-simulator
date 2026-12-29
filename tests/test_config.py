@@ -290,3 +290,14 @@ class TestConfigDiscovery:
         )
 
         assert passed_through == {"assembly line": {"update session metadata": True}}
+
+    def test_secretkey_default_is_redacted_in_config_reports(self, tmp_path):
+        from docassemble_simulator import cli
+
+        resolved = resolve_configuration(tmp_path)
+        report = resolved.report()
+        assert report["defaults"]["docassemble"]["secretkey"] == "<redacted>"
+        assert report["provenance"]["secretkey"]["value"] == "<redacted>"
+
+        cli_report = cli._config_report(tmp_path, {})
+        assert cli_report["defaults"]["docassemble"]["secretkey"] == "<redacted>"

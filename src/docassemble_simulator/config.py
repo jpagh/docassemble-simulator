@@ -56,6 +56,7 @@ DOCASSEMBLE_DEFAULTS: dict[str, Any] = {
     # metadata = true``.
     "assembly line": {"update session metadata": False},
     "redis": "redis://localhost:6399",
+    "secretkey": "docassemble-simulator-local-key",
     "debug": True,
     "host": "localhost",
     "locale": "en_US",
@@ -295,8 +296,8 @@ class ResolvedConfiguration:
             "pass_through_keys": sorted(self.pass_through),
             "provenance": self.provenance(),
             "defaults": {
-                "docassemble": DOCASSEMBLE_DEFAULTS,
-                "simulator": SIMULATOR_DEFAULTS,
+                "docassemble": redact_config(DOCASSEMBLE_DEFAULTS),
+                "simulator": redact_config(SIMULATOR_DEFAULTS),
             },
         }
         if self.override_path is not None:
