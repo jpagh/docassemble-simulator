@@ -243,6 +243,9 @@ class FakeRedis:
     def hget(self, *args, **kwargs):
         return None
 
+    def hgetall(self, *args, **kwargs):
+        return {}
+
     def hset(self, *args, **kwargs):
         return True
 
@@ -257,6 +260,9 @@ class FakeRedis:
 
     def keys(self, *args, **kwargs):
         return []
+
+    def scan(self, *args, **kwargs):
+        return (0, [])
 
     def scan_iter(self, *args, **kwargs):
         return iter([])
@@ -456,11 +462,11 @@ def install_fake_redis() -> None:
     sys.modules["docassemble.webapp.daredis"] = fake
 
 
-def _configured_timezone() -> str:
+def _configured_daconfig_str(key: str, default: str) -> str:
     try:
         import docassemble.base.config as da_config
 
-        configured = getattr(da_config, "daconfig", {}).get("timezone")
+        configured = getattr(da_config, "daconfig", {}).get(key)
         if configured:
             return str(configured)
     except (
@@ -472,7 +478,14 @@ def _configured_timezone() -> str:
         RuntimeError,
         OSError,
     ) as exc:
-        logger.debug("configured timezone not available: %s", exc)
+        logger.debug("configured %s not available: %s", key, exc)
+    return default
+
+
+def _configured_timezone() -> str:
+    configured = _configured_daconfig_str("timezone", "")
+    if configured:
+        return configured
     try:
         from tzlocal import get_localzone_name
 
@@ -998,16 +1011,16 @@ class _SimulatorRuntimeBindings:
         return ""
 
     def get_default_language(self):
-        return "en"
+        return _configured_daconfig_str("language", "en")
 
     def get_default_locale(self):
-        return "en_US"
+        return _configured_daconfig_str("locale", "en_US")
 
     def get_default_timezone(self):
         return _configured_timezone()
 
     def get_default_country(self):
-        return "US"
+        return _configured_daconfig_str("country", "US")
 
     def get_hostname(self):
         return "localhost"

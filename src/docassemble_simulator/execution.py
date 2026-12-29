@@ -1452,17 +1452,35 @@ def _fresh_namespace() -> dict[str, Any]:
 def _build_status():
     from docassemble.base.parse import InterviewStatus
 
+    from docassemble_simulator._runtime import (
+        _configured_daconfig_str,
+        _configured_timezone,
+    )
+
     return InterviewStatus(
         current_info={
             "user": {
                 "session_uid": "dasimulator",
                 "is_authenticated": True,
+                "is_anonymous": False,
                 "roles": ["user"],
                 "id": 1,
                 "email": "agent@localhost",
                 "device_id": "dasimulator",
                 "the_user_id": "1",
                 "theid": "1",
+                "login_method": "local",
+                "firstname": "Agent",
+                "lastname": "",
+                "nickname": "agent",
+                "country": _configured_daconfig_str("country", "US"),
+                "subdivisionfirst": None,
+                "subdivisionsecond": None,
+                "subdivisionthird": None,
+                "organization": None,
+                "language": _configured_daconfig_str("language", "en"),
+                "timezone": _configured_timezone(),
+                "location": None,
             },
             "session": "dasimulator",
             "method": "GET",

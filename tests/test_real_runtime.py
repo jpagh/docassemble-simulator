@@ -5598,3 +5598,98 @@ def test_edit_and_nested_row_actions_across_families(
             runner.evaluate("children[0].grandchildren[0].name.first").result["value"]
             == "'Lee'"
         )
+
+
+USER_INFO_AND_REDIS_SCAN_FIXTURE = """\
+---
+mandatory: True
+code: |
+  r = DARedis("r")
+  scanned_keys = []
+  cursor = 0
+  while True:
+    cursor, batch = r.scan(cursor=cursor, match="session:*", count=100)
+    scanned_keys.extend(batch)
+    if cursor == 0:
+      break
+  empty_hash = r.hgetall("session:missing")
+  u = user_info()
+  user_profile = {
+    "first_name": u.first_name,
+    "last_name": u.last_name,
+    "name": u.name(),
+    "id": u.id,
+    "email": u.email,
+    "login_method": u.login_method,
+    "phone_number": u.phone_number,
+    "country": u.country,
+    "subdivision_first": u.subdivision_first,
+    "subdivision_second": u.subdivision_second,
+    "subdivision_third": u.subdivision_third,
+    "organization": u.organization,
+    "language": u.language,
+    "timezone": u.timezone,
+    "privileges": list(u.privileges),
+  }
+  welcome_screen
+---
+id: welcome screen
+question: |
+  Welcome, ${ user_info().first_name }.
+subquestion: |
+  Timezone: ${ user_info().timezone }
+continue button field: welcome_screen
+"""
+
+
+def test_user_info_profile_and_daredis_scan_in_real_runtime(
+    family_python, real_workspace, monkeypatch
+):
+    """DARedis.scan/hgetall and every authenticated user_info() field work natively."""
+    from docassemble_simulator import SimulatorRunner
+
+    for key, value in _environment().items():
+        monkeypatch.setenv(key, value)
+    _assert_family_interpreter(family_python)
+    interpreter = family_python.interpreter
+    root = real_workspace
+    config_dir = root / ".config" / "simulator"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "config.toml").write_text(
+        'timezone = "America/Chicago"\ncountry = "CA"\nlanguage = "fr"\n',
+        encoding="utf-8",
+    )
+    questions = root / "docassemble" / "regression" / "data" / "questions"
+    (questions / "user_info_and_redis.yml").write_text(
+        USER_INFO_AND_REDIS_SCAN_FIXTURE, encoding="utf-8"
+    )
+
+    with SimulatorRunner(
+        root,
+        interview="user_info_and_redis.yml",
+        python=interpreter,
+        isolate=False,
+        offline=True,
+        timeout=30,
+    ) as runner:
+        started = runner.start()
+        assert started.ok, started.payload
+        assert started.result["question_text"] == "Welcome, Agent."
+        assert started.result["subquestion_text"] == "Timezone: America/Chicago"
+        assert runner.evaluate("scanned_keys").result["value"] == "[]"
+        assert runner.evaluate("empty_hash").result["value"] == "{}"
+        profile = runner.evaluate("user_profile").result["value"]
+        assert "'first_name': 'Agent'" in profile
+        assert "'last_name': ''" in profile
+        assert "'name': 'Agent'" in profile
+        assert "'email': 'agent@localhost'" in profile
+        assert "'login_method': 'local'" in profile
+        assert "'phone_number': None" in profile
+        assert "'country': 'CA'" in profile
+        assert "'subdivision_first': None" in profile
+        assert "'subdivision_second': None" in profile
+        assert "'subdivision_third': None" in profile
+        assert "'organization': None" in profile
+        assert "'language': 'fr'" in profile
+        assert "'timezone': 'America/Chicago'" in profile
+        assert "'privileges': ['user']" in profile

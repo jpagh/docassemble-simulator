@@ -497,6 +497,63 @@ class TestBootstrapConfig:
 
         assert _configured_timezone() == "America/Chicago"
 
+    def test_build_status_populates_authenticated_user_profile_fields(
+        self, monkeypatch
+    ):
+        from docassemble_simulator.execution import _build_status
+
+        da, base = _docassemble_package()
+        config = types.ModuleType("docassemble.base.config")
+        config.daconfig = {
+            "timezone": "America/Chicago",
+            "country": "CA",
+            "language": "fr",
+        }
+        parse = types.ModuleType("docassemble.base.parse")
+
+        class _StubInterviewStatus:
+            def __init__(self, current_info=None):
+                self.current_info = current_info
+
+        parse.InterviewStatus = _StubInterviewStatus
+        base.config = config
+        base.parse = parse
+        _install_modules(
+            monkeypatch,
+            {
+                "docassemble": da,
+                "docassemble.base": base,
+                "docassemble.base.config": config,
+                "docassemble.base.parse": parse,
+            },
+        )
+
+        status = _build_status()
+        user = status.current_info["user"]
+        assert user["is_authenticated"] is True
+        assert user["is_anonymous"] is False
+        assert user["email"] == "agent@localhost"
+        assert user["firstname"] == "Agent"
+        assert user["lastname"] == ""
+        assert user["nickname"] == "agent"
+        assert user["login_method"] == "local"
+        assert user["country"] == "CA"
+        assert user["subdivisionfirst"] is None
+        assert user["subdivisionsecond"] is None
+        assert user["subdivisionthird"] is None
+        assert user["organization"] is None
+        assert user["language"] == "fr"
+        assert user["timezone"] == "America/Chicago"
+        assert user["location"] is None
+
+    def test_fake_redis_scan_and_hgetall_return_empty_redis_responses(self):
+        from docassemble_simulator._runtime import FakeRedis
+
+        redis = FakeRedis()
+        assert redis.scan(cursor=0, match="session:*", count=100) == (0, [])
+        assert redis.scan() == (0, [])
+        assert redis.hgetall("session:missing") == {}
+
     def test_prepare_environment_writes_effective_yaml(self, tmp_path, monkeypatch):
         target = tmp_path / ".simulator" / "config-effective.yml"
         with SimulatorRuntime().activate(
